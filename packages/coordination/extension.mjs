@@ -44,7 +44,7 @@ async function ownerScope(owner) {
 // OMO_HERDR_COORDINATION_PANE=0 keeps the connection record but places no pane.
 // Placement is event-driven: subscribe to the settled-layout channel first,
 // then request the core's last settled row, so a late listener cannot miss it.
-export default function extension(pi, { createController = options => new CoordinationPane(options) } = {}) {
+export default function extension(pi, { createController = options => new CoordinationPane(options), restoredGeneration, observeRestoredShell } = {}) {
   let controller, lifecycle = Promise.resolve(), unsubscribers = [], owner = null;
   let parentPane = null, sessionId = null, replayFor = null;
   const eligible = ctx => {
@@ -118,7 +118,7 @@ export default function extension(pi, { createController = options => new Coordi
       controller = createController({ stateDir, dagStateDir, viewer, language, cwd: pi.cwd,
         receiptPath: join(agentDir, '.agent-coordination-install', 'receipt.json'),
         activityPath: join(agentDir, 'coordination-activity.jsonl'),
-        parentPane, sessionId, events: pi.events,
+        parentPane, sessionId, events: pi.events, restoredGeneration, observeRestoredShell,
         herdr: createHerdr(), node: () => resolveViewerNode({ language }) });
       // Subscribe before any replay request or placement action.
       unsubscribers = attach();

@@ -11,6 +11,7 @@ import { parseArgs, snapshot } from '../src/viewer.mjs';
 import * as viewerModule from '../src/viewer.mjs';
 import * as controllerModule from '../src/controller.mjs';
 import { width } from '../../dag/src/render.mjs';
+import { TodoPane } from '../../todo/src/controller.mjs';
 import { EventEmitter } from 'node:events';
 import extension from '../extension.mjs';
 import { RECOVERY_V1, bindingRevision as protocolBindingRevision,
@@ -2291,3 +2292,150 @@ test('an already-overridden owner intent does not suppress retirement or leave a
     assert.deepEqual(fs.readdirSync(join(dir, 'state')).filter(name => /\.(lock|tmp|bak)$/.test(name)), []);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+for (const scenario of ['same session', 'foreign session', 'foreign owner', 'unknown proof',
+  'occupied shell', 'unsettled effect', 'old shell still present', 'native read failure',
+  'shell changes before run', 'lost run reply']) {
+  test(`restored Collab: ${scenario}`, async t => {
+    const { dir, controller, recordFile } = harness(() => NOW + 60000);
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const panes = placedPanes();
+    const scope = protocolScope({ generation: 2, scopeEpoch: 2, lifetimeId: 'successor' });
+    const prior = protocolScope({ sessionId: scenario === 'foreign session' ? 'another-session' : 's1',
+      ownerKey: scenario === 'foreign owner' ? 'another-owner' : 'o1' });
+    const record = v2Record({ scope: prior, sessionId: prior.sessionId, rect: panes[2].rect,
+      ...(scenario === 'unsettled effect' ? { pendingEffect: { kind: 'run', deadlineAt: NOW } } : {}) });
+    writeRecord(recordFile, record);
+    if (scenario !== 'unknown proof') writeProof(recordFile, proofForRecord(record, { ownerClose: null }));
+    const fake = fakeHerdr(panes, { loseReply: new Set(scenario === 'lost run reply' ? ['run'] : []) });
+    const shell = { ProcessId: 7654, Birth: 'new-shell', CreationDate: '2026-10-20T12:00:30.000Z',
+      ExecutablePath: 'C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe', CommandLine: 'powershell.exe' };
+    let reads = 0;
+    controller.restoredGeneration = () => 1;
+    const inspectShell = async pid => {
+      if (scenario === 'native read failure') throw Error('cannot inspect process');
+      if (pid === 1357 && scenario === 'old shell still present') return [{ ProcessId: pid }];
+      if (pid !== shell.ProcessId) return [];
+      reads++;
+      return scenario === 'occupied shell' || scenario === 'shell changes before run' && reads > 1
+        ? [shell, { ProcessId: 8765, ParentProcessId: shell.ProcessId }] : [shell];
+    };
+    controller.herdr = async (...args) => args[0] === 'process-info' ? { process_info: {
+      pane_id: 'C', shell_pid: shell.ProcessId,
+      foreground_processes: [{ pid: shell.ProcessId, argv: [shell.ExecutablePath] }],
+    } } : fake.herdr(...args);
+    controller.observeRestoredShell = (...args) => TodoPane.prototype.observeRestoredCollabShell.call({
+      inspectShell, herdr: controller.herdr,
+    }, ...args);
+    const before = readFileSync(recordFile, 'utf8');
+    const layout = settled({ panes, scope, explicit: true }); // No Collab cell: old proof is stale.
+    await controller.acceptLayout(layout);
+    if (scenario === 'lost run reply' || scenario === 'shell changes before run') {
+      controller.now = () => NOW + 120000;
+      await controller.acceptLayout(settled({ panes, scope, passSeq: 2, explicit: true }));
+    }
+    const mutations = fake.calls.filter(call => /^(run|close|split|swap|resize) /.test(call));
+    const run = ['same session', 'lost run reply'].includes(scenario);
+    assert.deepEqual(mutations.map(call => call.split(' ').slice(0, 2).join(' ')), run ? ['run C'] : []);
+    assert.deepEqual(fake.panes, panes);
+    const after = JSON.parse(readFileSync(recordFile, 'utf8'));
+    if (run) {
+      assert.equal(after.paneId, 'C');
+      assert.equal(after.scope.generation, 2);
+      assert.notEqual(after.launch.token, record.launch.token);
+      assert.equal(after.pendingEffect?.kind ?? null, scenario === 'lost run reply' ? 'run' : null);
+      assert.equal((await controller.viewerStatus()).ready, false);
+    } else if (scenario !== 'shell changes before run') assert.equal(readFileSync(recordFile, 'utf8'), before);
+  });
+}
+
+for (const lost of [false, true]) {
+  test(`restored Collab layout race: first paint keeps C after a ${lost ? 'lost' : 'successful'} run reply`, async t => {
+    let now = NOW + 60000;
+    const { dir, controller, recordFile } = harness(() => now);
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const panes = placedPanes();
+    const prior = v2Record({ scope: protocolScope(), rect: panes[2].rect });
+    writeRecord(recordFile, prior);
+    writeProof(recordFile, proofForRecord(prior, { ownerClose: null }));
+    const fake = fakeHerdr(panes, { splitPane: 'C-new', loseReply: new Set(lost ? ['run'] : []) });
+    controller.herdr = fake.herdr;
+    controller.restoredGeneration = () => 1;
+    controller.observeRestoredShell = async () => ({ pid: 7654, birth: 'new-shell' });
+    const scope = protocolScope({ generation: 2, scopeEpoch: 2, lifetimeId: 'successor' });
+    await controller.acceptLayout(settled({ panes, scope, explicit: true }));
+    const launch = JSON.parse(readFileSync(recordFile, 'utf8'));
+    assert.equal(launch.paneId, 'C');
+    assert.notEqual(launch.launch.token, prior.launch.token);
+    assert.equal(launch.pendingEffect?.kind ?? null, lost ? 'run' : null);
+
+    const captured = settled({ panes, scope, passSeq: 2, explicit: true });
+    const at = new Date(NOW + 61000).toISOString();
+    now = NOW + 61001;
+    writeProof(recordFile, proofForRecord(launch, { ownerClose: null,
+      viewer: { pid: 8765, parentPid: 7654, startedAt: at },
+      firstPaint: { seq: 1, at }, heartbeat: { seq: 1, at } }));
+    assert.equal((await controller.viewerStatus()).ready, true);
+
+    const status = await controller.acceptLayout(captured);
+    const mutations = () => fake.calls.filter(call => /^(run|close|split|swap|resize) /.test(call));
+    assert.deepEqual(mutations().map(call => call.split(' ').slice(0, 2).join(' ')), ['run C']);
+    assert.deepEqual(fake.panes, panes);
+    assert.equal(status.record.paneId, 'C');
+    assert.equal(status.record.launch.token, launch.launch.token);
+    assert.equal(status.pendingEffect, null);
+    assert.equal(status.ready, true);
+
+    if (!lost) {
+      // The retained pane is now outside the lower row. A fresh pass must let
+      // the existing repair replace it instead of treating this as paint lag.
+      const displaced = panes.map(row => row.pane_id === 'C' ? pane('C', 0, 0, 28, 12) : row);
+      fake.setPanes(displaced);
+      await controller.acceptLayout(settled({ panes: displaced, scope, passSeq: 3, explicit: true }));
+      assert.ok(mutations().includes('close C'));
+      assert.equal(JSON.parse(readFileSync(recordFile, 'utf8')).paneId, 'C-new');
+    }
+  });
+}
+
+
+for (const mode of ['absent', 'unconfirmed', 'unsettled', 'extra pane']) {
+  test('restored missing Collab: ' + mode, async t => {
+    const { dir, controller, recordFile } = harness(() => NOW + 60000);
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const scope = protocolScope({ generation: 2, scopeEpoch: 2, lifetimeId: 'successor' });
+    const panes = corePanes();
+    if (mode === 'extra pane') panes.push(pane('X', 0, 0, 15, 10));
+    const old = v2Record({ scope: protocolScope(), workers: 'old-W', dag: 'old-G',
+      ...(mode === 'unsettled' ? { pendingEffect: { kind: 'run' } } : {}) });
+    writeRecord(recordFile, old);
+    writeProof(recordFile, proofForRecord(old, { ownerClose: null }));
+    const fake = fakeHerdr(panes, { splitPane: 'C-new' });
+    controller.restoredGeneration = () => 1;
+    controller.herdr = async (...args) => {
+      if (args[0] === 'get' && args[1] === 'C')
+        throw Object.assign(new Error('native read rejected'), { code: mode === 'unconfirmed' ? 'transport' : 'pane_not_found' });
+      return fake.herdr(...args);
+    };
+    const bytes = readFileSync(recordFile, 'utf8');
+    await controller.acceptLayout(settled({ panes, scope, explicit: true }));
+    const mutations = () => fake.calls.filter(call => /^(run|close|split|swap|resize) /.test(call));
+    if (mode !== 'absent') {
+      assert.deepEqual(mutations(), []);
+      assert.equal(readFileSync(recordFile, 'utf8'), bytes);
+      return;
+    }
+    const fresh = JSON.parse(readFileSync(recordFile, 'utf8'));
+    assert.equal(fresh.paneId, 'C-new');
+    assert.equal(mutations().filter(call => call.startsWith('split ')).length, 1);
+    assert.equal(mutations().filter(call => call.startsWith('run C-new ')).length, 1);
+    assert.ok(!mutations().some(call => call.startsWith('close ')));
+    const snapshot = settled({ panes: fake.panes, scope, passSeq: 2, explicit: true });
+    const at = new Date(NOW + 59000).toISOString();
+    writeProof(recordFile, proofForRecord(fresh, { ownerClose: null, firstPaint: { seq: 1, at }, heartbeat: { seq: 1, at } }));
+    const before = mutations();
+    const status = await controller.acceptLayout(snapshot);
+    assert.equal(status.ready, true);
+    assert.deepEqual(mutations(), before);
+  });
+}

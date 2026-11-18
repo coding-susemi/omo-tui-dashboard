@@ -1174,11 +1174,29 @@ export class TodoPane {
     if (!role) return this.nativePane(paneId);
     return role.role === 'todo' ? this.nativePane(paneId, await readJson(this.recordFile)) : this.provider.observeTarget(role);
   }
+  async observeRestoredCollabShell(paneId, viewer) {
+    const inspect = this.inspectShell ?? queryShellProcesses;
+    // No old kernel birth was recorded. PID reuse is ambiguous, so only a
+    // successful empty inventory proves the old viewer and launcher are gone.
+    for (const pid of [viewer.parentPid, viewer.pid]) {
+      const rows = await inspect(pid);
+      if (!Array.isArray(rows) || rows.length) return null;
+    }
+    const { process_info: info } = await this.herdr('process-info', '--pane', paneId);
+    const pid = info?.shell_pid, fg = info?.foreground_processes;
+    if (info?.pane_id !== paneId || !Number.isSafeInteger(pid) || pid < 1 ||
+      pid === viewer.parentPid || pid === viewer.pid || fg?.length !== 1 || fg[0]?.pid !== pid) return null;
+    const rows = await inspect(pid), shell = rows?.[0], exe = pathKey(shell?.ExecutablePath);
+    if (!Array.isArray(rows) || rows.length !== 1 || shell?.ProcessId !== pid || !shell.Birth ||
+      !shell.CommandLine || !(Date.parse(shell.CreationDate) > Date.parse(viewer.startedAt)) ||
+      exe !== pathKey(fg[0].argv?.[0]) || !['powershell.exe', 'pwsh.exe'].includes(exe.split('/').at(-1))) return null;
+    return { pid, birth: shell.Birth };
+  }
   async observePreviousProducer(identity) {
     // A successful exact native process inventory is authoritative: absence or
     // a different immutable kernel birth proves this recorded instance is gone.
     // Query failures, malformed rows and a live matching birth are not death.
-    const rows = await (this.inspectShell ?? nativeShellProcesses)(identity.pid);
+    const rows = await (this.inspectShell ?? queryShellProcesses)(identity.pid);
     if (!Array.isArray(rows)) throw blocked('previous native process inventory unavailable');
     const matches = rows.filter(row => row.ProcessId === identity.pid);
     if (matches.length > 1 || matches.length === 1 && !matches[0].Birth)
@@ -1775,7 +1793,9 @@ export class TodoPane {
       const paths = await parentSlotPaths({ stateDir: this.stateDir, socketPath: this.binding.socketPath,
         parent: observation.parent });
       const previous = await readJson(paths.slotPath);
-      if (validParentSlot(previous) && previous.phase !== 'RELEASED' &&
+      const sameParentShell = previous?.parent?.shell?.pid === observation.parent.shell.pid &&
+        previous.parent.shell.birth === observation.parent.shell.birth && previous.parent.tabId === observation.parent.tabId;
+      if (sameParentShell && validParentSlot(previous) && previous.phase !== 'RELEASED' &&
         !cooperativelyReleasedParentSlot(previous, observation.producer) &&
         !(await this.observePreviousProducer(previous.producer))) {
         let capture = [...this.legacyObservations.values()].find(value =>
@@ -1798,9 +1818,10 @@ export class TodoPane {
       this.actor = await claimParentSlot({ stateDir: this.stateDir, socketPath: this.binding.socketPath,
         parent: observation.parent, producer: observation.producer, sessionId: this.binding.sessionId,
         observe: request => this.observeManaged(request),
+        observePreviousShell: identity => this.observePreviousProducer(identity),
         observePrevious: async identity => {
           const native = await this.observePreviousProducer(identity);
-          if (native) return native;
+          if (native || !sameParentShell) return native;
           for (const capture of this.legacyObservations.values()) {
             if (JSON.stringify(capture.identity) !== JSON.stringify(identity)) continue;
             const retired = await observeLegacyRetirement(capture, { stateDir: this.stateDir,
@@ -2449,6 +2470,7 @@ export class TodoPane {
         throw blocked('legacy membership changed');
       const info = await this.herdr('process-info', '--pane', record.paneId);
       let identity = await reader(info, record, this.inspectShell), empty = false;
+      let restoredShell;
       // A successor has no old in-memory death observer. A held claim with
       // settled predecessor effects may reuse only that registered empty shell;
       // it cannot adopt an unregistered record or retire a guessed viewer PID.
@@ -2460,6 +2482,22 @@ export class TodoPane {
         pathKey(registered.viewer.executable) === pathKey(record.nodePath) &&
         this.actor.snapshot.operations.every(operation => operation.status === 'SETTLED')) {
         const observed = await observePaneShell(info, record, this.inspectShell);
+        if (!observed && this.actor.restoredGeneration === registered.generation &&
+          registered.tabId === record.tabId && registered.shell.pid === record.creationProcessId &&
+          registered.shell.birth === record.creationBirth &&
+          await this.observePreviousProducer(registered.shell) && await this.observePreviousProducer(registered.viewer)) {
+          const pid = info?.process_info?.shell_pid;
+          const current = await observePaneShell(info, { paneId: record.paneId, creationProcessId: pid },
+            this.inspectShell ?? queryShellProcesses);
+          const fg = info?.process_info?.foreground_processes ?? [];
+          if (current && Date.parse(current.shell.CreationDate) > Date.parse(record.creationDate) &&
+            !current.children.length && fg.length === 1 && fg[0].pid === pid &&
+            ['powershell.exe', 'pwsh.exe'].includes(pathKey(current.shell.ExecutablePath).split('/').at(-1))) {
+            restoredShell = { creationProcessId: pid, creationDate: current.shell.CreationDate,
+              creationBirth: current.shell.Birth };
+            identity = { shell: nativeIdentity(current.shell) }; empty = true;
+          }
+        }
         const foreground = info.process_info.foreground_processes ?? [];
         if (observed && !observed.children.length && foreground.length === 1 &&
           foreground[0].pid === record.creationProcessId && observed.shell.Birth === registered.shell.birth &&
@@ -2468,7 +2506,7 @@ export class TodoPane {
         }
       }
       if (!identity) throw blocked('legacy shell or viewer identity unverified');
-      if (upgrade && (registered.shell.pid !== identity.shell.pid || registered.shell.birth !== identity.shell.birth ||
+      if (upgrade && (!restoredShell && (registered.shell.pid !== identity.shell.pid || registered.shell.birth !== identity.shell.birth) ||
         !empty && JSON.stringify(registered.viewer) !== JSON.stringify(identity.viewer)))
         throw blocked('registered older generation native role binding changed');
       const state = await readJson(record.statePath);
@@ -2493,14 +2531,15 @@ export class TodoPane {
       if (record.sessionId !== this.binding.sessionId && (!this.claimRetired ||
         registered?.paneId !== record.paneId || registered.sessionId !== record.sessionId ||
         registered.statePath !== record.statePath || registered.launchToken !== record.launchToken ||
-        registered.shell.pid !== identity.shell.pid || registered.shell.birth !== identity.shell.birth ||
+        !restoredShell && (registered.shell.pid !== identity.shell.pid || registered.shell.birth !== identity.shell.birth) ||
         !empty && JSON.stringify(registered.viewer) !== JSON.stringify(identity.viewer)))
         throw blocked('prior legacy conversation retirement or native role binding unverified');
       if (record.prepared && !identity.viewer || this.claimRetired && registered?.paneId === record.paneId) {
-        const retained = { path, record, paneId: record.paneId, state: 'retained', identity, empty, upgrade: Boolean(upgrade) };
+        const retained = { path, record, paneId: record.paneId, state: 'retained', identity, empty, restoredShell, upgrade: Boolean(upgrade) };
         if (record.sessionId !== this.binding.sessionId || empty || upgrade) {
           retained.target = Object.fromEntries(['paneId', 'tabId', 'shell', ...(empty ? [] : ['viewer']), 'statePath',
             'sourcePath', 'cachePath', 'prefsPath', 'launchToken', 'controlToken'].map(key => [key, registered[key]]));
+          if (restoredShell) retained.target.shell = { pid: identity.shell.pid, birth: identity.shell.birth };
           this.retainedTargets.set(record.paneId, retained);
         }
         observations.push(retained);
@@ -2530,10 +2569,12 @@ export class TodoPane {
     const info = await this.herdr('process-info', '--pane', record.paneId);
     let actual;
     if (retained.empty) {
-      const observation = await observePaneShell(info, record, this.inspectShell);
-      const foreground = info.process_info.foreground_processes ?? [];
+      const shellRecord = { ...record, ...retained.restoredShell };
+      const observation = await observePaneShell(info, shellRecord,
+        this.inspectShell ?? (retained.restoredShell ? queryShellProcesses : undefined));
+      const foreground = info?.process_info?.foreground_processes ?? [];
       if (observation && !observation.children.length && foreground.length === 1 &&
-        foreground[0].pid === record.creationProcessId) actual = { shell: nativeIdentity(observation.shell) };
+        foreground[0].pid === shellRecord.creationProcessId) actual = { shell: nativeIdentity(observation.shell) };
     } else actual = await legacyPaneIdentity(info, record, this.inspectShell);
     if (JSON.stringify(actual) !== JSON.stringify(identity)) throw blocked('retained role native identity changed');
     return structuredClone(target);
@@ -2572,14 +2613,13 @@ export class TodoPane {
       await this.observeRetainedTarget(retained);
     });
     if (retained.empty) {
-      const member = await this.membership(record.paneId);
-      const observation = await observePaneShell(await this.herdr('process-info', '--pane', record.paneId), record, this.inspectShell);
-      if (member.tabId !== record.tabId || !observation || observation.children.length ||
-        JSON.stringify(nativeIdentity(observation.shell)) !== JSON.stringify(identity.shell) ||
-        layoutBinding((await this.herdr('layout', '--pane', record.paneId))?.layout) !== layoutBinding(before))
-        throw blocked('empty retained shell or geometry changed before relaunch');
-      this.retainedTargets.delete(record.paneId);
-      await this.managedWrite(prepare);
+      await this.managedWrite(async () => {
+        await this.observeRetainedTarget(retained);
+        if (layoutBinding((await this.herdr('layout', '--pane', record.paneId))?.layout) !== layoutBinding(before))
+          throw blocked('empty retained shell or geometry changed before relaunch');
+        await prepare();
+        this.retainedTargets.delete(record.paneId);
+      });
       return;
     }
     await this.perform(record.role, 'retire', target, async () => {
@@ -2600,7 +2640,7 @@ export class TodoPane {
   async replaceRetainedTodo(retained) {
     const old = retained.record;
     if (typeof this.node === 'function') this.node = await this.node();
-    const record = { ...old, ...this.binding, scopeEpoch: this.scopeEpoch,
+    const record = { ...old, ...retained.restoredShell, ...this.binding, scopeEpoch: this.scopeEpoch,
       statePath: this.stateFile, viewerPath: this.viewer, nodePath: this.node, launchToken: randomBytes(24).toString('hex'),
       prepared: true, ready: false, manualClose: false, layoutClaim: this.claim ?? old.layoutClaim };
     delete record.processId; delete record.viewerBirth;

@@ -1266,7 +1266,7 @@ export class FixedDagPane extends DagPane {
       if (!['dag', 'workers'].includes(role) || !this.coordinator?.actor)
         throw blocked('retained fixed replacement requires the held coordinator');
       if (typeof this.node === 'function') this.node = await this.node();
-      const record = { ...retained.record, ...this.binding, scopeEpoch: this.scopeEpoch,
+      const record = { ...retained.record, ...retained.restoredShell, ...this.binding, scopeEpoch: this.scopeEpoch,
         statePath: this.roleFile(role), viewerPath: this.viewer, nodePath: this.node, launchToken: randomBytes(24).toString('hex'),
         prepared: true, ready: false, manualClose: false, layoutClaim: this.claim ?? retained.record.layoutClaim };
       delete record.processId; delete record.viewerBirth;

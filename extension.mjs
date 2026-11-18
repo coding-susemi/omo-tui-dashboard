@@ -340,6 +340,18 @@ export default function dashboard(pi, options = {}) {
   }
   todo(pi, options.todo);
   dag(pi, options.dag);
-  coordination(pi, options.coordination);
+  coordination(pi, { ...options.coordination,
+    observeRestoredShell: (paneId, viewer) => service?.controller?.observeRestoredCollabShell(paneId, viewer),
+    restoredGeneration: message => {
+    const controller = service?.controller, actor = controller?.actor;
+    if (actor?.restoredGeneration === undefined) return null;
+    const slot = actor.snapshot;
+    return controller.ownsPublisherClaim() && !actor.blocked && !actor.draining &&
+      sameScope(message.scope, controller.recoveryScope()) &&
+      slot.operations.every(op => op.status === 'SETTLED') &&
+      ['todo', 'workers', 'dag'].every(role => slot.roles[role]?.paneId === message[role] &&
+        slot.roles[role].generation === slot.generation && slot.roles[role].ack?.painted)
+      ? actor.restoredGeneration : false;
+  } });
   return { composite, unsubscribe: () => { for (const off of offs) off(); } };
 }

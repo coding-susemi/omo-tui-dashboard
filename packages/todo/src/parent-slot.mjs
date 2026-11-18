@@ -22,8 +22,9 @@ const native = value => keys(value, ['pid', 'birth', 'executable', 'argvDigest']
   shell({ pid: value.pid, birth: value.birth }) && text(value.executable) && digest(value.argvDigest);
 const sameNative = (a, b) => a && b &&
   ['pid', 'birth', 'executable', 'argvDigest'].every(key => a[key] === b[key]);
+const sameShell = (a, b) => a && b && a.pid === b.pid && a.birth === b.birth;
 const sameParent = (a, b) => a && b && a.paneId === b.paneId && a.tabId === b.tabId &&
-  a.shell?.pid === b.shell?.pid && a.shell?.birth === b.shell?.birth;
+  sameShell(a.shell, b.shell);
 const parentIdentity = value => keys(value, ['paneId', 'tabId', 'shell']) &&
   text(value.paneId) && text(value.tabId) && shell(value.shell);
 const targetKeys = ['viewer', 'statePath', 'sourcePath', 'cachePath', 'prefsPath', 'launchToken', 'controlToken'];
@@ -187,18 +188,28 @@ export async function claimParentSlot(options) {
     let actor;
     try {
       const previous = await readSlot(fs, paths);
-      if (previous && !sameParent(previous.parent, options.parent)) throw fail('PARENT_MISMATCH');
-      if (previous && previous.phase !== 'RELEASED') {
-        if (!cooperativelyReleasedParentSlot(previous, options.producer)) {
+      const restored = previous && !sameParent(previous.parent, options.parent);
+      if (restored && (previous.parent.paneId !== options.parent.paneId ||
+        previous.parent.tabId !== options.parent.tabId)) throw fail('PARENT_MISMATCH');
+      if (previous && (restored || previous.phase !== 'RELEASED')) {
+        if (restored || !cooperativelyReleasedParentSlot(previous, options.producer)) {
           const observation = await options.observePrevious?.(structuredClone(previous.producer));
           if (!sameNative(previous.producer, observation?.identity) || observation.state !== 'dead') throw fail('LIVE_INCUMBENT');
         }
+      }
+      if (restored) {
+        if (previous.operations.some(op => op.status !== 'SETTLED')) throw fail('EFFECT_UNKNOWN');
+        if (previous.phase !== 'READY' || sameNative(previous.producer, options.producer)) throw fail('PARENT_MISMATCH');
+        const shell = await options.observePreviousShell?.(structuredClone(previous.parent.shell));
+        if (shell?.state !== 'dead' || !sameShell(shell.identity, previous.parent.shell)) throw fail('PARENT_MISMATCH');
       }
       const observation = await options.observe({ parent: options.parent, producer: options.producer });
       if (!sameParent(observation?.parent, options.parent) || !sameNative(observation?.producer, options.producer)) {
         throw fail('IDENTITY_MISMATCH');
       }
       actor = new ParentSlot({ paths, db, fs, options, actorKey, previous });
+      // Authority to re-prove idle restored roles belongs only to this held claim.
+      if (restored) Object.defineProperty(actor, 'restoredGeneration', { value: previous.generation });
       // The successor holds the real owner lease and observes with its own
       // native identity before publishing any takeover. An ambiguous old
       // operation leaves the predecessor's blocked bytes intact.

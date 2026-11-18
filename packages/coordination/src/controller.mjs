@@ -1,8 +1,7 @@
 // OmO collaboration pane controller (in the OmO process). It records the
 // coordination connection for the viewer and places one pane as the leftmost
 // cell of the dashboard's lower row: collab | workers | DAG (v4: 28 | 28 | 30 of 86).
-// Only Herdr CLI calls are made; no process-identity (PowerShell/WMI) query is
-// ever started here, so no mutate path can spawn one.
+// Restored-pane recovery asks the core owner to prove native shell identity.
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, existsSync, linkSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -140,11 +139,12 @@ export class CoordinationPane {
     timers = { setTimeout, clearTimeout },
     fileSystem = { closeSync, existsSync, linkSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync },
     ownerKey = null, lifetimeId = null, generation = null, scopeEpoch = null, now = () => Date.now(),
-    heartbeatMs = VIEWER_HEARTBEAT_LIMIT_MS, launchToken = randomUUID }) {
+    heartbeatMs = VIEWER_HEARTBEAT_LIMIT_MS, launchToken = randomUUID,
+    restoredGeneration = () => null, observeRestoredShell }) {
     Object.assign(this, { stateDir, dagStateDir, receiptPath, activityPath, parentPane, sessionId, cwd,
       herdr, node, viewer, language, host, env, events, inspectLegacyCollab, legacyCollabCache,
       timers, fileSystem,
-      ownerKey, lifetimeId, generation, scopeEpoch, now, heartbeatMs });
+      ownerKey, lifetimeId, generation, scopeEpoch, now, heartbeatMs, restoredGeneration, observeRestoredShell });
     this.newLaunchToken = launchToken;
     this.advisorLast = null;
     // The status record is refreshed on startup and on post-bind lifecycle
@@ -885,6 +885,16 @@ export class CoordinationPane {
     await this.consumeOwnerClose();
     record = await readJson(this.recordFile).catch(() => null);
 
+    // A stale paint excludes the retained pane from the settled cells. On a
+    // proven parent restart, try only in-place recovery of a predecessor pane.
+    if (record?.paneId && Number(record.scope?.generation) !== scope.generation) {
+      const restored = this.restoredGeneration(message);
+      if (restored !== null) {
+        await this.recoverRestoredPane(record, message, restored);
+        return this.status();
+      }
+    }
+
     // A recorded owner or unknown-absence close is a pane-level suppression:
     // a lifecycle/session change never clears it.
     if (record?.manualClose === true) {
@@ -1029,6 +1039,27 @@ export class CoordinationPane {
         this.state = 'legacy-waiting';
         return this.status();
       } else {
+        // A settled pass can omit Collab because its first paint had not yet
+        // arrived. Keep the exact restored launch if it has since painted and
+        // the native row still places it in the correct cell.
+        if (this.restoredLaunchToken === record.launch.token && this.recordScopeMatches(record) &&
+          sameScopeTuple(record.scope, scope) && recordBinding(record).revision === bindingRevision(scope, message) &&
+          [this.parentPane, message.todo, record.paneId, message.workers, message.dag].every(id =>
+            layout.panes.filter(pane => pane.pane_id === id).length === 1)) {
+          const row = this.bandFromPanes(layout, { collab: record.paneId, workers: message.workers, dag: message.dag });
+          if (row?.cells[0]?.role === 'collab' && sameWidths(lowerRowWidths(row.band.width),
+            Object.fromEntries(row.cells.map(cell => [cell.role, cell.rect.width])))) {
+            const viewer = await this.viewerStatus();
+            if (viewer.ready && viewer.proof.launch.at === record.launch.at &&
+              recordIdentity(viewer.record) === recordIdentity(record)) {
+              this.band = row.band;
+              this.cells = row.cells;
+              this.geometryCurrent = true;
+              this.state = 'current';
+              return this.status();
+            }
+          }
+        }
         await this.replace(record, message, 'replacement', layout);
         return this.status();
       }
@@ -1106,7 +1137,7 @@ export class CoordinationPane {
         }
         return { clear: true, record: next };
       }
-      if (effect.deadlineAt && this.now() >= effect.deadlineAt) {
+      if (effect.deadlineAt && this.now() >= effect.deadlineAt && !effect.retainedShell) {
         // The exact paint did not arrive within the launch window. The run is
         // still effect-unknown: never type a second run. Retirement closes a
         // native pane, so the pinned owner and a fresh current-tab row must be
@@ -1128,11 +1159,20 @@ export class CoordinationPane {
     }
     return { clear: true, record };
   }
-  async place(message, record) {
+  async place(message, record, restoredGeneration) {
     if (record?.scope && !this.recordScopeMatches(record)) { this.state = 'foreign-scope'; return this.status(); }
     const checked = await this.revalidate(message);
     if (!checked) { this.state = 'stale-layout'; return this.status(); }
     if (message.cells.some(cell => cell.role === 'collab')) { this.state = 'waiting'; return this.status(); }
+    if (restoredGeneration) {
+      const expected = new Set([this.parentPane, message.todo, message.workers, message.dag]);
+      if (expected.size !== 4 || checked.panes.length !== 4 ||
+        new Set(checked.panes.map(pane => pane.pane_id)).size !== 4 ||
+        checked.panes.some(pane => !expected.has(pane.pane_id))) return this.status();
+      try { await this.herdr('get', record.paneId); return this.status(); }
+      catch (error) { if (error?.code !== 'pane_not_found') return this.status(); }
+      if (this.restoredGeneration(message) !== restoredGeneration) return this.status();
+    }
     // No Collab cell: the settled band is the full lower row. Apply the
     // measured 28|28|30 rule to band.width so Collab is carved from that row.
     const widths = bandWidths(message.band);
@@ -1150,7 +1190,10 @@ export class CoordinationPane {
       identity: { paneId: null, shellPid: null, viewerPid: null, viewerStartedAt: null },
       closure: record?.closure ?? null, manualClose: false, layout: layoutMeta(message),
       pendingEffect: { kind: 'split', at: createdAt, launchToken: launch.token, paneIds: preIds } };
-    if (!(await this.commitRecord(base, launch.token))) {
+    const prepared = restoredGeneration
+      ? await this.commitRecordIfUnchanged(base, recordIdentity(record), record.launch.token)
+      : await this.commitRecord(base, launch.token);
+    if (!prepared) {
       this.state = 'closed-by-owner';
       return this.status();
     }
@@ -1201,6 +1244,7 @@ export class CoordinationPane {
     await this.resize(staged, message, widths);
     const afterResize = await readJson(this.recordFile).catch(() => null);
     if (afterResize?.pendingEffect) { this.state = 'resize-pending'; return this.status(); }
+    if (restoredGeneration) this.restoredLaunchToken = launch.token;
     await this.finishPlacement(afterResize, message, widths, revision);
     return this.status();
   }
@@ -1350,10 +1394,51 @@ export class CoordinationPane {
     if (!clean) { this.state = 'layout-unavailable'; return; }
     await this.place(clean, cleared);
   }
+  async recoverRestoredPane(record, message, generation) {
+    this.state = 'restored-pane-unproven';
+    const proof = readViewerProof(this.recordFile), viewer = proof?.viewer;
+    if (record.v !== 2 || record.phase !== 'running' || record.pendingEffect || record.manualClose ||
+      !generation || Number(record.scope?.generation) !== generation ||
+      record.sessionId !== this.sessionId || !this.recordScopeMatches(record) ||
+      record.parentPaneId !== this.parentPane || record.tabId !== message.scope.tabId ||
+      [this.parentPane, message.todo, message.workers, message.dag].includes(record.paneId) ||
+      !proof || proofMismatch(record, proof) || proof.launch?.at !== record.launch?.at ||
+      proof.ownerClose || !proof.firstPaint || !Number.isSafeInteger(viewer?.pid) ||
+      !Number.isSafeInteger(viewer?.parentPid) || viewer.pid < 1 || viewer.parentPid < 1 ||
+      viewer.pid === viewer.parentPid || !Number.isFinite(Date.parse(viewer.startedAt))) return;
+    if ((record.identity?.shellPid != null && record.identity.shellPid !== viewer.parentPid) ||
+      (record.identity?.viewerPid != null && record.identity.viewerPid !== viewer.pid)) return;
+    try {
+      const layout = await this.revalidate(message);
+      if (!layout) return;
+      if (!layout.panes.some(pane => pane.pane_id === record.paneId)) {
+        await this.place(message, record, generation);
+        return;
+      }
+      if (record.workers !== message.workers || record.dag !== message.dag) return;
+      const idle = async () => {
+        if (this.stopped || this.restoredGeneration(message) !== generation) return null;
+        const layout = await this.revalidate(message, { collab: record.paneId });
+        if (!layout || layout.panes.filter(pane => pane.pane_id === record.paneId).length !== 1 ||
+          !layout.panes.some(pane => pane.pane_id === message.todo)) return null;
+        const row = this.bandFromPanes(layout, { collab: record.paneId, workers: message.workers, dag: message.dag });
+        if (row?.cells[0]?.paneId !== record.paneId) return null;
+        const shell = await this.observeRestoredShell?.(record.paneId, viewer);
+        return shell && this.restoredGeneration(message) === generation ? { row, ...shell } : null;
+      };
+      const captured = await idle();
+      if (!captured) return;
+      await this.relaunchInPlace(record, { ...message, ...captured.row }, bindingRevision(this.scope, message), async () => {
+        const current = await idle();
+        return Boolean(current && current.pid === captured.pid && current.birth === captured.birth &&
+          JSON.stringify(current.row) === JSON.stringify(captured.row));
+      });
+    } catch { /* Failed native inspection cannot prove an idle shell. */ }
+  }
   // A proven viewer exit/error in an owned, live shell is repaired in place.
   // A stale heartbeat with a live/unverified pid is not death and never gets
   // a second viewer typed into it.
-  async relaunchInPlace(record, message, revision) {
+  async relaunchInPlace(record, message, revision, recheckRestoredShell) {
     if (!record?.paneId) return;
     if (!this.recordScopeMatches(record)) { this.state = 'foreign-scope'; return; }
     const checked = await this.revalidate(message, { collab: record.paneId });
@@ -1362,14 +1447,25 @@ export class CoordinationPane {
     const launch = { token: this.newLaunchToken(), at };
     const collab = message.cells.find(cell => cell.role === 'collab')?.rect ?? record.rect ?? null;
     const next = { ...record, phase: 'launching', launch, workers: message.workers, dag: message.dag,
+      ...(recheckRestoredShell ? { viewer: this.viewer,
+        identity: { paneId: record.paneId, shellPid: null, viewerPid: null, viewerStartedAt: null } } : {}),
       scope: this.scope, tabId: this.scope.tabId, rect: collab,
       binding: { workers: message.workers, dag: message.dag, revision },
       revisions: { ...record.revisions, binding: revision,
         geometry: geometryRevision(record.paneId, collab) },
       expected: lowerRowWidths(message.band.width),
-      pendingEffect: { kind: 'run', at, launchToken: launch.token, deadlineAt: this.now() + 30000 } };
-    if (!(await this.commitRecord(next, record.launch?.token ?? null))) { this.state = 'closed-by-owner'; return; }
-    try { await this.herdr('run', record.paneId, await this.viewerCommand(record.paneId, launch, revision)); }
+      pendingEffect: { kind: 'run', at, launchToken: launch.token, deadlineAt: this.now() + 30000,
+        ...(recheckRestoredShell ? { retainedShell: true } : {}) } };
+    const command = await this.viewerCommand(record.paneId, launch, revision);
+    const written = recheckRestoredShell
+      ? await this.commitRecordIfUnchanged(next, recordIdentity(record), record.launch.token)
+      : await this.commitRecord(next, record.launch?.token ?? null);
+    if (!written) { this.state = 'closed-by-owner'; return; }
+    if (recheckRestoredShell) {
+      if (!await recheckRestoredShell() || recordIdentity(await readJson(this.recordFile)) !== recordIdentity(next)) return;
+      this.restoredLaunchToken = launch.token;
+    }
+    try { await this.herdr('run', record.paneId, command); }
     catch { this.state = 'run-pending'; return; }
     // The run reply proves the command was issued in the retained shell. A
     // lost reply above remains effect-unknown; readiness still needs paint.
@@ -1377,7 +1473,10 @@ export class CoordinationPane {
     const rect = placed?.panes.find(pane => pane?.pane_id === record.paneId)?.rect ?? collab;
     const final = { ...next, phase: 'running', rect, pendingEffect: null,
       revisions: { ...next.revisions, geometry: geometryRevision(record.paneId, rect) } };
-    if (!(await this.commitRecord(final, record.launch?.token ?? null))) { this.state = 'closed-by-owner'; return; }
+    const finalized = recheckRestoredShell
+      ? await this.commitRecordIfUnchanged(final, recordIdentity(next), launch.token)
+      : await this.commitRecord(final, record.launch?.token ?? null);
+    if (!finalized) { this.state = 'closed-by-owner'; return; }
     this.geometryCurrent = true;
     this.state = 'running';
   }
