@@ -323,10 +323,10 @@ export class CoordinationPane {
   }
   // Compare-and-swap over the durable record. Retirement must never overwrite
   // a record that a foreign writer replaced or updated after capture.
-  async commitRecordIfUnchanged(next, expected, ownedLaunchToken = null) {
+  async commitRecordIfUnchanged(next, expected, ownedLaunchToken = null, { reopenAbsence = false } = {}) {
     const current = await readJson(this.recordFile).catch(() => null);
     if (!current || recordIdentity(current) !== expected) return false;
-    if (current.manualClose === true) return false;
+    if (current.manualClose === true && !(reopenAbsence && current.closure?.reason === 'absence')) return false;
     if (!this.recordScopeMatches(current)) return false;
     const applicable = current.sessionId === this.sessionId ||
       (ownedLaunchToken !== null && (current.launch?.token ?? null) === ownedLaunchToken);
@@ -890,7 +890,7 @@ export class CoordinationPane {
     if (record?.paneId && Number(record.scope?.generation) !== scope.generation) {
       const restored = this.restoredGeneration(message);
       if (restored !== null) {
-        await this.recoverRestoredPane(record, message, restored);
+        await this.recoverRestoredPane(record, message, restored, { explicitAt, acceptedCloseAt });
         return this.status();
       }
     }
@@ -1159,7 +1159,7 @@ export class CoordinationPane {
     }
     return { clear: true, record };
   }
-  async place(message, record, restoredGeneration) {
+  async place(message, record, restoredGeneration, reopenAbsence = false) {
     if (record?.scope && !this.recordScopeMatches(record)) { this.state = 'foreign-scope'; return this.status(); }
     const checked = await this.revalidate(message);
     if (!checked) { this.state = 'stale-layout'; return this.status(); }
@@ -1188,10 +1188,11 @@ export class CoordinationPane {
       binding: { workers: message.workers, dag: message.dag, revision },
       revisions: { binding: revision, geometry: null }, launch,
       identity: { paneId: null, shellPid: null, viewerPid: null, viewerStartedAt: null },
-      closure: record?.closure ?? null, manualClose: false, layout: layoutMeta(message),
+      closure: reopenAbsence ? { ...record.closure, overriddenAt: createdAt, overrideCommandId: message.commandId }
+        : record?.closure ?? null, manualClose: false, layout: layoutMeta(message),
       pendingEffect: { kind: 'split', at: createdAt, launchToken: launch.token, paneIds: preIds } };
     const prepared = restoredGeneration
-      ? await this.commitRecordIfUnchanged(base, recordIdentity(record), record.launch.token)
+      ? await this.commitRecordIfUnchanged(base, recordIdentity(record), record.launch.token, { reopenAbsence })
       : await this.commitRecord(base, launch.token);
     if (!prepared) {
       this.state = 'closed-by-owner';
@@ -1394,10 +1395,15 @@ export class CoordinationPane {
     if (!clean) { this.state = 'layout-unavailable'; return; }
     await this.place(clean, cleared);
   }
-  async recoverRestoredPane(record, message, generation) {
+  async recoverRestoredPane(record, message, generation, { explicitAt, acceptedCloseAt }) {
     this.state = 'restored-pane-unproven';
+    const close = record.closure;
+    const reopenAbsence = record.phase === 'closed' && record.manualClose === true &&
+      message.explicit === true && close?.reason === 'absence' && close.at === acceptedCloseAt &&
+      Date.parse(close.at) <= explicitAt && close.launchToken === record.launch?.token &&
+      close.sessionId === record.sessionId && close.lifetimeId === record.scope?.lifetimeId;
     const proof = readViewerProof(this.recordFile), viewer = proof?.viewer;
-    if (record.v !== 2 || record.phase !== 'running' || record.pendingEffect || record.manualClose ||
+    if (record.v !== 2 || (!reopenAbsence && (record.phase !== 'running' || record.manualClose)) || record.pendingEffect ||
       !generation || Number(record.scope?.generation) !== generation ||
       record.sessionId !== this.sessionId || !this.recordScopeMatches(record) ||
       record.parentPaneId !== this.parentPane || record.tabId !== message.scope.tabId ||
@@ -1412,10 +1418,10 @@ export class CoordinationPane {
       const layout = await this.revalidate(message);
       if (!layout) return;
       if (!layout.panes.some(pane => pane.pane_id === record.paneId)) {
-        await this.place(message, record, generation);
+        await this.place(message, record, generation, reopenAbsence);
         return;
       }
-      if (record.workers !== message.workers || record.dag !== message.dag) return;
+      if (reopenAbsence || record.workers !== message.workers || record.dag !== message.dag) return;
       const idle = async () => {
         if (this.stopped || this.restoredGeneration(message) !== generation) return null;
         const layout = await this.revalidate(message, { collab: record.paneId });

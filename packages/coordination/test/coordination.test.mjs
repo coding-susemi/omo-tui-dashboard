@@ -2439,3 +2439,47 @@ for (const mode of ['absent', 'unconfirmed', 'unsettled', 'extra pane']) {
     assert.deepEqual(mutations(), before);
   });
 }
+
+
+for (const mode of ['explicit absence', 'automatic', 'owner close', 'mismatched proof', 'ambiguous absence', 'visible', 'newer closure']) {
+  test('archived Collab absence: ' + mode, async t => {
+    const { dir, controller, recordFile } = harness(() => NOW + 60000);
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const scope = protocolScope({ generation: 2, scopeEpoch: 2, lifetimeId: 'successor' });
+    const old = v2Record({ scope: protocolScope(), workers: 'old-W', dag: 'old-G', phase: 'closed', manualClose: true });
+    old.closure = { reason: mode === 'owner close' ? 'owner-close' : 'absence', at: new Date(NOW).toISOString(),
+      launchToken: old.launch.token, sessionId: old.sessionId, lifetimeId: old.scope.lifetimeId };
+    writeRecord(recordFile, old);
+    const proof = proofForRecord(old, { ownerClose: null });
+    if (mode === 'mismatched proof') proof.pane = 'different-old-pane';
+    writeProof(recordFile, proof);
+    const panes = mode === 'visible' ? placedPanes() : corePanes();
+    const fake = fakeHerdr(panes, { splitPane: 'C-new' });
+    controller.restoredGeneration = () => 1;
+    controller.herdr = async (...args) => {
+      if (args[0] === 'get' && args[1] === 'C') {
+        if (mode === 'newer closure') writeRecord(recordFile, { ...old, closure: { ...old.closure,
+          reason: 'owner-close', at: new Date(NOW + 61000).toISOString() } });
+        throw Object.assign(new Error('native read rejected'), { code: mode === 'ambiguous absence' ? 'transport' : 'pane_not_found' });
+      }
+      return fake.herdr(...args);
+    };
+    const raw = readFileSync(recordFile, 'utf8');
+    await controller.acceptLayout(settled({ panes, scope, explicit: mode !== 'automatic' }));
+    const mutations = fake.calls.filter(call => /^(run|close|split|swap|resize) /.test(call));
+    const updated = JSON.parse(readFileSync(recordFile, 'utf8'));
+    if (mode === 'explicit absence') {
+      assert.equal(updated.paneId, 'C-new');
+      assert.equal(updated.manualClose, false);
+      assert.equal(updated.closure.reason, 'absence');
+      assert.equal(updated.closure.overrideCommandId, 'cmd-1');
+      assert.equal(mutations.filter(call => call.startsWith('split ')).length, 1);
+      assert.equal(mutations.filter(call => call.startsWith('run C-new ')).length, 1);
+      assert.ok(!mutations.some(call => call.startsWith('close ')));
+    } else {
+      assert.deepEqual(mutations, []);
+      if (mode === 'newer closure') assert.equal(updated.closure.reason, 'owner-close');
+      else assert.equal(readFileSync(recordFile, 'utf8'), raw);
+    }
+  });
+}
