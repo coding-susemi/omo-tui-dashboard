@@ -1,6 +1,7 @@
 import todo from './todo/extension.mjs';
 import dag from './dag/extension.mjs';
 import coordination from './coordination/extension.mjs';
+import tuiModes from './tui-modes/extension.mjs';
 import { randomUUID } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -283,6 +284,9 @@ export function createDashboardComposite({ timeoutMs = DEFAULT_COMMAND_TIMEOUT_M
 }
 
 export default function dashboard(pi, options = {}) {
+  if (process.env.OMO_DASHBOARD_BACKEND !== 'herdr' && typeof pi.registerShortcut === 'function' &&
+    !options.todo && !options.dag && !options.coordination) return tuiModes(pi, options);
+
   const state = resolve(dirname(fileURLToPath(import.meta.url)), '../../state');
   process.env.OMO_HERDR_TODO_STATE_DIR ??= resolve(state, 'todo');
   process.env.OMO_HERDR_DAG_STATE_DIR ??= resolve(state, 'dag');

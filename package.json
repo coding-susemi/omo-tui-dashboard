@@ -6,6 +6,8 @@
   "license": "MIT",
   "private": true,
   "engines": { "node": ">=24" },
+  "keywords": ["pi-package"],
+  "pi": { "extensions": ["./dist/extension.mjs"] },
   "exports": { ".": "./dist/extension.mjs" },
   "bin": { "omo-herdr-dashboard": "bin/omo-herdr-dashboard.mjs" },
   "files": ["bin/", "dist/", "LICENSE", "THIRD-PARTY-NOTICES.md", "README.md"],

@@ -1,0 +1,6 @@
+{
+  "name": "omo-herdr-tui-modes",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" }
+}
