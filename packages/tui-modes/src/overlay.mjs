@@ -209,7 +209,7 @@ export function createDashboardOverlay({ ctx, config, snapshotGetter, theme, lan
   const shortcut = validateConfig({ keybindings: config?.keybindings }).config.keybindings.overlay.toLowerCase();
   let active, disposed = false;
 
-  async function open() {
+  async function open(onMounted) {
     if (disposed || active) return false;
     const stopped = Promise.withResolvers();
     let done, mounted = false, failure;
@@ -239,7 +239,11 @@ export function createDashboardOverlay({ ctx, config, snapshotGetter, theme, lan
         return new DashboardTabsComponent(tui, theme ?? hostTheme, session);
       }, {
         overlay: true, overlayOptions: { anchor, width, minWidth, maxHeight },
-        onHandle() { mounted = true; release(); },
+        onHandle() {
+          mounted = true;
+          if (session.closed) release();
+          else onMounted?.();
+        },
       });
       await Promise.race([custom, stopped.promise]);
       if (failure !== undefined) throw failure;

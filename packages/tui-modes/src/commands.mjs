@@ -182,8 +182,12 @@ export function registerTuiModeCommands(options = {}) {
   const handleDashboard = guard('Dashboard command', async (args, ctx) => {
     const text = typeof args === 'string' ? args.trim() : args == null ? '' : String(args).trim();
     if (text !== '') return runTuiMode(`set ${text}`, ctx);
+    let overlay = true;
     if (typeof openOverlay === 'function') {
-      if (isFailure(await openOverlay(ctx))) return fail(ctx, 'Opening the dashboard overlay was rejected.');
+      const result = await openOverlay(ctx);
+      if (isFailure(result)) return fail(ctx, 'Opening the dashboard overlay was rejected.');
+      // Legacy open-only callbacks may return true or nothing.
+      if (result?.ok === true && result.overlay === false) overlay = false;
     } else if (typeof applyPreset === 'function') {
       const state = await loadState(ctx);
       if (isFailure(await applyPreset('overlay', applyOptions(state)))) {
@@ -193,8 +197,8 @@ export function registerTuiModeCommands(options = {}) {
     } else {
       return fail(ctx, 'Dashboard overlay is unavailable.');
     }
-    emit(ctx, 'Dashboard overlay opened.', 'info');
-    return { ok: true, command: 'overlay', overlay: true };
+    emit(ctx, overlay ? 'Dashboard overlay opened.' : 'Dashboard overlay closed.', 'info');
+    return { ok: true, command: 'overlay', overlay };
   });
   const togglePanelShortcut = guard('Panel toggle', async (_args, ctx) => {
     const state = await loadState(ctx);

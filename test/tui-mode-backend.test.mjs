@@ -32,8 +32,9 @@ function fixture(t) {
 test('shortcut-capable hosts take the TUI path before legacy setup', t => {
   const { pi, commands, events } = fixture(t);
   dashboard(pi);
-  assert.deepEqual(commands, []);
-  assert.deepEqual(events, []);
+  assert.deepEqual(commands, ['tui-mode', 'dashboard']);
+  assert.deepEqual(events.sort(), ['agent_end', 'session_compact', 'session_shutdown', 'session_start',
+    'session_tree', 'tool_result', 'turn_end', 'ui_prompt_end', 'ui_prompt_start']);
   assert.deepEqual(stateKeys.map(key => process.env[key]), [undefined, undefined, undefined]);
 });
 
