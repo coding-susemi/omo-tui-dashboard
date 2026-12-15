@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { readdir } from 'node:fs/promises';
+import { readdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -30,26 +30,58 @@ function withEffort(task) {
   return { ...task, effective_model: { ...task.effective_model, reasoning_effort: fallbackEffort } };
 }
 
-async function checkpoints(directory, sessionId) {
+async function checkpoints(directory, sessionId, cache) {
   let files;
   try { files = await readdir(directory); }
   catch (error) {
-    if (error.code === 'ENOENT') return [];
+    if (error.code === 'ENOENT') { cache.clear(); return []; }
     throw error;
   }
-  const runs = [];
-  for (const file of files) {
-    if (!file.endsWith('.json')) continue;
+  const present = new Set();
+  const jsonFiles = files.filter(file => file.endsWith('.json'));
+  const loaded = await Promise.all(jsonFiles.map(async file => {
+    present.add(file);
+    const full = join(directory, file);
+    let signature;
     try {
-      const raw = await readJson(join(directory, file));
-      if (raw?.schemaVersion !== 1 || raw.parentSessionId !== sessionId) continue;
+      const meta = await stat(full);
+      signature = `${meta.mtimeMs}:${meta.size}`;
+    } catch (error) {
+      if (error.code === 'ENOENT') { cache.delete(file); return null; }
+      throw error;
+    }
+    const cached = cache.get(file);
+    if (cached && cached.signature === signature) return cached.run ?? null;
+    try {
+      const raw = await readJson(full);
+      if (raw?.schemaVersion !== 1 || raw.parentSessionId !== sessionId) {
+        cache.set(file, { signature, run: null });
+        return null;
+      }
       const run = normalizeRun(raw);
-      if (run) runs.push(run);
+      cache.set(file, { signature, run: run ?? null });
+      return run ?? null;
     } catch (error) {
       if (!(error instanceof SyntaxError || error.code)) throw error;
+      cache.set(file, { signature, run: null });
+      return null;
     }
+  }));
+  const runs = loaded.filter(Boolean);
+  for (const key of cache.keys()) {
+    if (!present.has(key)) cache.delete(key);
   }
   return runs;
+}
+
+const layerCache = new WeakMap();
+function cachedLayers(run, language) {
+  let byLang = layerCache.get(run);
+  if (byLang?.has(language)) return byLang.get(language);
+  const computed = layers(run, language);
+  if (!byLang) layerCache.set(run, byLang = new Map());
+  byLang.set(language, computed);
+  return computed;
 }
 
 function graph(disk, live, language) {
@@ -62,7 +94,7 @@ function graph(disk, live, language) {
   }
   const runs = [...merged.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   return { runs: runs.map(run => {
-    try { return { ...run, layers: layers(run, language) }; }
+    try { return { ...run, layers: cachedLayers(run, language) }; }
     catch (error) {
       if (!(error instanceof Error)) throw error;
       return { ...run, layers: [], error: error.message };
@@ -112,7 +144,7 @@ export function createDataSource({ ctx, pi, cwd = ctx?.cwd ?? pi?.cwd ?? process
     if (!sessionId) return;
     const stateDir = resolveTaskStateDir({ taskStateDir, env, cwd, agentDir });
     const scope = { sessionId, manager, directory: join(stateDir, 'dag', 'runs'), live: [],
-      queue: Promise.resolve(), requested: 0, published: 0 };
+      runCache: new Map(), queue: Promise.resolve(), requested: 0, published: 0 };
     const warn = message => {
       if (active === scope) ctx.ui?.notify?.(clean(message), 'warning');
     };
@@ -188,7 +220,7 @@ export function createDataSource({ ctx, pi, cwd = ctx?.cwd ?? pi?.cwd ?? process
         return projectNativeTodo(await manager.getFullBranch(leafId, { signal }));
       };
       const [todo, disk, collab] = await Promise.all([
-        todoRead(), checkpoints(scope.directory, sessionId), scope.collab.snapshot(), store,
+        todoRead(), checkpoints(scope.directory, sessionId, scope.runCache), scope.collab.snapshot(), store,
       ]);
       if (!current()) return;
       // A watcher may have published while the selected branch was still loading.

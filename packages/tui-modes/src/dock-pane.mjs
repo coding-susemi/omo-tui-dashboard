@@ -29,12 +29,59 @@ function render(role, snapshot, options) {
   return { lines: frame.text.split('\n'), position: frame.scroll, limit: frame.maxScroll };
 }
 
+function hasPendingCollabAsk(events) {
+  if (!Array.isArray(events) || events.length === 0) return false;
+  const settled = new Set();
+  for (const event of events) {
+    if (event?.kind === 'ask' && event.phase === 'reply' && event.ok !== null) settled.add(event.id);
+  }
+  for (const event of events) {
+    if (event?.kind === 'ask' && event.phase !== 'reply' && event.ok === null && !settled.has(event.id)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function paneNeedsTick(role, snapshot) {
+  if (role === 'todo') return false;
+  if (role === 'collab') return hasPendingCollabAsk(snapshot?.collab?.events);
+  if (!snapshot?.sessionId) return false;
+  if (role === 'tasks') {
+    return Array.isArray(snapshot?.workers?.tasks) &&
+      snapshot.workers.tasks.some(task => task?.status === 'running' && task.completedAt === undefined);
+  }
+  if (role === 'dag') {
+    const runs = snapshot?.dag?.runs;
+    if (!Array.isArray(runs)) return false;
+    const activeRun = runs.find(run => run?.nodes?.some(node => node.state === 'running')) ?? runs[0];
+    if (!activeRun) return false;
+    const tasks = new Map((snapshot?.workers?.tasks ?? []).map(task => [task?.id, task]));
+    return Boolean(activeRun.nodes?.some(node => node.state === 'running' ||
+      (node.taskId && tasks.get(node.taskId)?.status === 'running')));
+  }
+  return false;
+}
+
+export function dockNeedsTick(snapshot) {
+  return paneNeedsTick('collab', snapshot) || paneNeedsTick('tasks', snapshot) || paneNeedsTick('dag', snapshot);
+}
+
 // The standalone renderers own their scroll ranges, including pinned rows. Only
 // consume wheel events; selection presses, motion and releases belong to Senpi.
 export function createDockPane(role, context) {
   let manual, position = 0, origin = 0, direction, cache;
   return {
     invalidate() { cache = undefined; },
+    resetFollow() {
+      if (manual === undefined) return false;
+      manual = undefined;
+      position = 0;
+      origin = 0;
+      direction = undefined;
+      cache = undefined;
+      return true;
+    },
     handleMouse(event) {
       if (event.type !== 'wheel') return;
       const delta = role === 'collab' ? -event.wheelDelta : event.wheelDelta;
@@ -51,7 +98,7 @@ export function createDockPane(role, context) {
     render(columns) {
       const rows = context.rows();
       const snapshot = context.snapshotGetter();
-      const second = Math.floor(Date.now() / 1000);
+      const second = paneNeedsTick(role, snapshot) ? Math.floor(Date.now() / 1000) : 0;
       if (cache?.snapshot === snapshot && cache?.columns === columns && cache?.rows === rows &&
           cache?.second === second) return cache.lines;
       const frame = render(role, snapshot, {

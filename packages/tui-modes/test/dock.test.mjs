@@ -3,8 +3,8 @@ import test from 'node:test';
 import { stripVTControlCharacters as plain } from 'node:util';
 import { projectNativeTodo } from '../../todo/src/native-todo.mjs';
 import { workersSections } from '../../dag/src/render.mjs';
-import { createDockPane } from '../src/dock-pane.mjs';
-import { dockSize } from '../src/dock.mjs';
+import { createDockPane, dockNeedsTick, paneNeedsTick } from '../src/dock-pane.mjs';
+import { dockSize, mountDock } from '../src/dock.mjs';
 import { visibleWidth } from '../src/terminal-width.mjs';
 
 function panel(role, data, rows = 21) {
@@ -129,4 +129,110 @@ test('the active graph wins over a newer completed run; folding keeps both depen
     assert.match(text, /└ ○ 준비/);
     assert.match(text, /└ ◌ 대기  ← 한글/);
   }
+});
+
+test('dock focus-out on chat mouse press, chat wheel, or keyboard input resets Follow OFF panes to Follow ON', () => {
+  const layoutSym = Symbol.for('@earendil-works/pi-tui/layout-node');
+  class VStack {
+    constructor(entries = []) { this.entries = entries; }
+    render() { return []; }
+    handleMouse() {}
+    [layoutSym]() { return { type: 'vstack', entries: this.entries }; }
+  }
+  class ScrollView {
+    constructor(component, options = {}) { this.component = component; this.options = options; }
+    render(w) { return this.component.render(w); }
+    dispose() {}
+    [layoutSym]() { return { type: 'scroll', component: this.component, state: { primary: Boolean(this.options.primary) } }; }
+  }
+  const transcript = new ScrollView({ render: () => ['chat'] }, { primary: true });
+  const original = new VStack([{ component: transcript, basis: 0, grow: 1 }]);
+  const listeners = new Set();
+  let root = original, renders = 0;
+  const tui = {
+    mode: 'fullscreen',
+    terminal: { columns: 160, rows: 44 },
+    getMountedRoots: () => [root],
+    setLayoutRoot: next => { root = next; },
+    requestRender: () => { renders++; },
+    addInputListener: fn => { listeners.add(fn); return () => listeners.delete(fn); },
+  };
+  const data = {
+    todo: projectNativeTodo([{ type: 'custom', customType: 'senpi.todo-state', data: {
+      todos: Array.from({ length: 30 }, (_, i) => ({ content: `항목 ${i}`, status: i === 29 ? 'in_progress' : 'pending' })),
+    } }]),
+  };
+  const dock = mountDock({ tui, language: 'ko', snapshotGetter: () => data, minColumns: 120, suppressed: () => false });
+  const splitEntries = root[layoutSym]().entries;
+  const chat = splitEntries[0].component;
+  const gridRows = splitEntries[1].component[layoutSym]().entries;
+  const todoScroll = gridRows[0].component[layoutSym]().entries[0].component;
+  const todoPane = todoScroll.component;
+
+  assert.match(plain(todoPane.render(37).join('\n')), /Follow ON/);
+  todoPane.handleMouse({ type: 'wheel', wheelDelta: -1 });
+  assert.match(plain(todoPane.render(37).join('\n')), /Follow OFF/);
+  // Continuing to wheel inside the dock keeps Follow OFF.
+  todoPane.handleMouse({ type: 'wheel', wheelDelta: -1 });
+  assert.match(plain(todoPane.render(37).join('\n')), /Follow OFF/);
+
+  // Focus/mouse-move/SGR sequences should not clear manual scroll; chat press restores Follow ON without consuming.
+  for (const seq of ['\x1b[I', '\x1b[O', '\x1b[<64;10;10M']) {
+    for (const fn of listeners) fn(seq);
+  }
+  assert.match(plain(todoPane.render(37).join('\n')), /Follow OFF/);
+  assert.equal(chat.handleMouse({ type: 'move' }), undefined);
+  assert.match(plain(todoPane.render(37).join('\n')), /Follow OFF/);
+
+  const beforeRenders = renders;
+  assert.equal(chat.handleMouse({ type: 'press' }), undefined);
+  assert.ok(renders > beforeRenders);
+  assert.match(plain(todoPane.render(37).join('\n')), /Follow ON/);
+
+  // Keyboard input in chat also resets Follow OFF to Follow ON.
+  todoPane.handleMouse({ type: 'wheel', wheelDelta: -1 });
+  assert.match(plain(todoPane.render(37).join('\n')), /Follow OFF/);
+  for (const fn of listeners) fn('a');
+  assert.match(plain(todoPane.render(37).join('\n')), /Follow ON/);
+
+  // Chat wheel resets Follow OFF too.
+  todoPane.handleMouse({ type: 'wheel', wheelDelta: -1 });
+  assert.match(plain(todoPane.render(37).join('\n')), /Follow OFF/);
+  assert.equal(chat.handleMouse({ type: 'wheel', wheelDelta: 1 }), undefined);
+  assert.match(plain(todoPane.render(37).join('\n')), /Follow ON/);
+
+  dock.dispose();
+  assert.equal(listeners.size, 0);
+  assert.equal(root, original);
+});
+
+test('idle dock panes reuse cached lines across seconds while active panes advance', t => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  t.mock.timers.setTime(Date.UTC(2026, 11, 16, 0, 0, 0));
+  const idle = {
+    sessionId: 's1',
+    todo: projectNativeTodo([{ type: 'custom', customType: 'senpi.todo-state', data: { todos: [{ content: 'Done', status: 'completed' }] } }]),
+    workers: { tasks: [{ id: 'w1', status: 'completed', startedAt: '2026-12-16T00:00:00Z', completedAt: '2026-12-16T00:00:01Z' }] },
+    dag: { runs: [{ id: 'r1', status: 'completed', nodes: [{ id: 'n1', state: 'completed' }], edges: [] }] },
+    collab: { status: { state: 'connected' }, events: [{ kind: 'notify', from: 'a', to: 'b', summary: 'ok', ok: true, ts: '2026-12-16T00:00:00Z' }] },
+  };
+  assert.equal(dockNeedsTick(idle), false);
+  for (const role of ['todo', 'collab', 'tasks', 'dag']) {
+    assert.equal(paneNeedsTick(role, idle), false);
+    const pane = createDockPane(role, { language: 'en', snapshotGetter: () => idle, rows: () => 18, border: x => x });
+    const first = pane.render(37);
+    t.mock.timers.tick(5000);
+    assert.equal(pane.render(37), first);
+  }
+  const active = {
+    ...idle,
+    workers: { tasks: [{ id: 'w2', status: 'running', startedAt: '2026-12-16T00:00:00Z' }] },
+  };
+  assert.equal(paneNeedsTick('tasks', active), true);
+  assert.equal(paneNeedsTick('todo', active), false);
+  assert.equal(dockNeedsTick(active), true);
+  const taskPane = createDockPane('tasks', { language: 'en', snapshotGetter: () => active, rows: () => 18, border: x => x });
+  const before = taskPane.render(37);
+  t.mock.timers.tick(1000);
+  assert.notEqual(taskPane.render(37), before);
 });

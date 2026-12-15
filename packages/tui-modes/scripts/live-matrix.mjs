@@ -32,7 +32,7 @@ function dock(v, rich = false) {
   const panes = ['', '', '', ''];
   for (let i = 0; i < v.rows; i++) {
     const left = row(v, i, 0, x);
-    if (/^(Todo|Workers|DAG|Collab) \[/.test(left)) return false;
+    if (/^(Todo|Workers|DAG|Collab) \[/.test(left) || (i < v.rows - 2 && left.includes('한글 조합 중 검색 호출 막기'))) return false;
     if ((i === v.rows - 5 || i === v.rows - 3) && left !== '─'.repeat(x)) return false;
     if (i === y) continue;
     if (v.cell(x, i).getChars() !== '┃' || v.cell(mid, i).getChars() !== '┃') return false;
@@ -263,6 +263,14 @@ export async function exerciseSplit(driver) {
     await frame(`split-follow-${role}`, v => dock(v) && history(v) === before &&
       v.text.match(/Follow ON/g)?.length === 4, wheel(button === 65 ? 64 : 65));
   }
+  await frame('split-wheel-focus-off', v => dock(v) && history(v) === before &&
+    v.text.match(/Follow ON/g)?.length === 3, '\x1b[<65;95;6M');
+  await frame('split-chat-click-follow-on', v => dock(v) && history(v) === before &&
+    v.text.match(/Follow ON/g)?.length === 4, '\x1b[<0;10;40M\x1b[<0;10;40m');
+  await frame('split-wheel-key-off', v => dock(v) && history(v) === before &&
+    v.text.match(/Follow ON/g)?.length === 3, '\x1b[<65;130;28M');
+  await frame('split-chat-key-follow-on', v => dock(v) && v.lines.at(-4).includes(draft + '!?') &&
+    v.text.match(/Follow ON/g)?.length === 4, '?');
   const y = split.lines.findIndex(line => line.includes('15:41:12.018'));
   assert.ok(y > 0, 'missing timestamp in chat');
   const x = Array.from({ length: 85 }, (_, i) => i).find(i => row(split, y, i, i + 12) === '15:41:12.018');
@@ -274,7 +282,7 @@ export async function exerciseSplit(driver) {
   await frame('split-focus', v => dock(v) && !selected(v), '\x1b[O\x1b[I');
   for (const [cols, rows] of [[119, 44], [120, 19], [160, 18], [160, 44]]) {
     await frame(`split-${cols}x${rows}`, v => v.cols === cols && v.rows === rows &&
-      v.lines.at(-4).includes(draft + '!') && (cols < 120 || rows < 19 ? summary(v) : dock(v)),
+      v.lines.at(-4).includes(draft + '!?') && (cols < 120 || rows < 19 ? summary(v) : dock(v)),
     () => resize(cols, rows));
   }
   await frame('split-clear', v => dock(v) && !v.lines.at(-4).includes(draft), '\x15');

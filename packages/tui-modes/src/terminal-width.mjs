@@ -2,7 +2,10 @@ import { stripVTControlCharacters } from 'node:util';
 import { visibleWidth as rendererWidth } from './renderer-format.mjs';
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-const plain = text => stripVTControlCharacters(text).replaceAll('\t', '   ');
+const printableAscii = /^[\x20-\x7e]*$/;
+const plain = text => text.includes('\x1b') || text.includes('\t')
+  ? stripVTControlCharacters(text).replaceAll('\t', '   ')
+  : text;
 // East Asian wide ranges in Senpi beyond the renderer's single-code-point table.
 const extraWide = /[\u2630-\u2637\u268a-\u268f\u{18e00}-\u{19191}\u{191a0}-\u{191d2}\u{1f1ae}\u{1f7da}]/u;
 // Match pi-tui's terminal spacing marks, including legacy wcwidth exceptions.
@@ -39,15 +42,22 @@ function clusterWidth(segment) {
 }
 
 export function visibleWidth(text) {
+  const line = plain(text);
+  if (printableAscii.test(line)) return line.length;
   let cells = 0;
-  for (const { segment } of graphemes.segment(plain(text))) cells += clusterWidth(segment);
+  for (const { segment } of graphemes.segment(line)) cells += clusterWidth(segment);
   return cells;
 }
 
 // Clip before theming. Reserve the ellipsis only if the line actually overflows.
 export function truncateToWidth(text, columns, ellipsis = '…') {
   const line = plain(text);
-  const room = columns - visibleWidth(ellipsis);
+  const ellipsisWidth = ellipsis.length === 1 && printableAscii.test(ellipsis) ? 1 : visibleWidth(ellipsis);
+  const room = columns - ellipsisWidth;
+  if (printableAscii.test(line)) {
+    if (line.length <= columns) return line;
+    return room < 0 ? '' : line.slice(0, room) + ellipsis;
+  }
   let cells = 0, end = 0;
   for (const { segment, index } of graphemes.segment(line)) {
     cells += clusterWidth(segment);

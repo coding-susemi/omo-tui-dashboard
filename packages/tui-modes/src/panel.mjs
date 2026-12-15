@@ -1,5 +1,6 @@
 import { clean } from '../../dag/src/model.mjs';
 import { DEFAULT_CONFIG } from './config.mjs';
+import { dockNeedsTick } from './dock-pane.mjs';
 import { mountDock, supportsDock } from './dock.mjs';
 import { subscribeBus } from './lifecycle-scope.mjs';
 import { PRESETS } from './presets.mjs';
@@ -27,7 +28,7 @@ function boxedRows(snapshot, columns, { theme, language, shortcut }) {
   ];
 }
 
-export function createSidePanel({ pi, tui, theme, config = DEFAULT_CONFIG, snapshotGetter, language }) {
+export function createSidePanel({ pi, tui, theme, config = DEFAULT_CONFIG, snapshotGetter, language, onDockVisibilityChange }) {
   const minColumns = config.panel?.minColumns ?? DEFAULT_CONFIG.panel.minColumns;
   const shortcut = clean(config.keybindings?.panel ?? DEFAULT_CONFIG.keybindings.panel).trim();
   const resources = new DisposableStack();
@@ -62,24 +63,31 @@ export function createSidePanel({ pi, tui, theme, config = DEFAULT_CONFIG, snaps
     clock = undefined;
     dock?.dispose();
     dock = undefined;
+    onDockVisibilityChange?.(false);
   }
 
   function reconcileDock() {
-    if (!enabled || dock?.attached() || !supportsDock(tui)) return;
-    const next = mountDock({ tui, theme, language, snapshotGetter, minColumns, suppressed });
-    if (!next) return;
+    if (!enabled || dock?.attached() || !supportsDock(tui)) return false;
+    const next = mountDock({
+      tui, theme, language, snapshotGetter, minColumns, suppressed,
+      onVisibilityChange: nextVisible => onDockVisibilityChange?.(nextVisible),
+    });
+    if (!next) return false;
     dock?.dispose();
     dock = next;
     handle?.setHidden(true);
-    if (clock) return;
-    // The source publishes only on data changes. Keep elapsed time moving
-    // without reading the store. A screen switch may rebind the same proxy
-    // to a new renderer without an extension event or a snapshot change.
+    onDockVisibilityChange?.(dock.visible());
+    if (clock) return true;
+    // The source publishes only on data changes. Keep elapsed time moving only
+    // while active work ticks, and still reconcile renderer replacements.
     clock = setInterval(() => {
-      reconcileDock();
-      if (dock?.visible()) tui.requestRender();
+      const remounted = reconcileDock();
+      if (remounted || (dock?.visible() && dockNeedsTick(snapshotGetter()))) {
+        tui.requestRender();
+      }
     }, 1000);
     clock.unref?.();
+    return true;
   }
 
   function toggle(next = !enabled) {
@@ -119,7 +127,10 @@ export function createSidePanel({ pi, tui, theme, config = DEFAULT_CONFIG, snaps
       if (resources.disposed) return;
       const before = suppressed();
       apply(event);
-      if (enabled && before !== suppressed()) tui.requestRender();
+      const after = suppressed();
+      if (after) dock?.resetFollow?.();
+      if (before !== after) onDockVisibilityChange?.(dock?.visible() ?? false);
+      if (enabled && before !== after) tui.requestRender();
     };
   }
 
@@ -153,6 +164,7 @@ export function createSidePanel({ pi, tui, theme, config = DEFAULT_CONFIG, snaps
     blockedIds.clear();
     blockingQuestionIds.clear();
     asyncQuestionIds.clear();
+    dock?.resetFollow?.();
     component.invalidate();
   }
 

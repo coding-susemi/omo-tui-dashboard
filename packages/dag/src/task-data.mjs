@@ -226,17 +226,44 @@ export class TaskData {
 
   snapshot() {
     const selected = new Map();
+    const byParentTask = new Map();
+    const byParentSession = new Map();
+    let order = 0;
     // DAG membership is a presentation concern; every own-session task is a root.
     for (const [id, entry] of this.entries) {
       if (entry.parentSessionId === this.sessionId && !entry.parentTaskId) selected.set(id, { ...entry.task });
+      if (entry.parentTaskId) {
+        let list = byParentTask.get(entry.parentTaskId);
+        if (!list) byParentTask.set(entry.parentTaskId, list = []);
+        list.push({ order, id, entry });
+      }
+      if (entry.parentSessionId) {
+        let list = byParentSession.get(entry.parentSessionId);
+        if (!list) byParentSession.set(entry.parentSessionId, list = []);
+        list.push({ order, id, entry });
+      }
+      order++;
     }
     // A task owns a child session, not a DAG successor. Traverse only those explicit links.
     for (const [parentId] of selected) {
       const parent = this.entries.get(parentId);
-      for (const [id, entry] of this.entries) {
-        if (selected.has(id)) continue;
-        if (entry.parentTaskId === parentId || (parent.childSessionId && entry.parentSessionId === parent.childSessionId)) {
-          selected.set(id, { ...entry.task, parentTaskId: parentId });
+      const taskMatches = byParentTask.get(parentId) ?? [];
+      const sessionMatches = parent.childSessionId ? (byParentSession.get(parent.childSessionId) ?? []) : [];
+      let ti = 0, si = 0;
+      while (ti < taskMatches.length || si < sessionMatches.length) {
+        const nextTask = taskMatches[ti];
+        const nextSess = sessionMatches[si];
+        let pick;
+        if (!nextSess || (nextTask && nextTask.order <= nextSess.order)) {
+          pick = nextTask;
+          ti++;
+          if (nextSess && nextSess.id === nextTask.id) si++;
+        } else {
+          pick = nextSess;
+          si++;
+        }
+        if (!selected.has(pick.id)) {
+          selected.set(pick.id, { ...pick.entry.task, parentTaskId: parentId });
         }
       }
     }

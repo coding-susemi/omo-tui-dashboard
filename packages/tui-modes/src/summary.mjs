@@ -91,6 +91,17 @@ function cells(snapshot, language) {
     collabCell(collab, language)];
 }
 
+const cellsCache = new WeakMap();
+function cachedCells(snapshot, language) {
+  if (!snapshot || typeof snapshot !== 'object') return cells(snapshot, language);
+  let byLang = cellsCache.get(snapshot);
+  if (byLang?.has(language)) return byLang.get(language);
+  const computed = cells(snapshot, language);
+  if (!byLang) cellsCache.set(snapshot, byLang = new Map());
+  byLang.set(language, computed);
+  return computed;
+}
+
 function countsLine(items, columns) {
   const full = items.map(item => `${item.name} ${item.count}`).join(gap);
   if (visibleWidth(full) <= columns) return full;
@@ -107,14 +118,14 @@ function status(items, columns, theme) {
 }
 
 export function renderStatusLine(snapshot, opts = {}) {
-  return status(cells(snapshot, opts.language), columnsOf(opts), opts.theme);
+  return status(cachedCells(snapshot, opts.language), columnsOf(opts), opts.theme);
 }
 
 export function renderSummaryLines(snapshot, opts = {}) {
   const columns = columnsOf(opts);
   const { theme, language, rows = opts.height ?? shortRows } = opts;
   const mode = PRESETS[opts.mode ?? opts.preset]?.slots?.summary.mode ?? DEFAULT_PRESET;
-  const items = cells(snapshot, language);
+  const items = cachedCells(snapshot, language);
 
   function cell({ name, count, detail, token = 'accent' }, room) {
     const head = `${name} [${count}]`;
