@@ -151,13 +151,15 @@ export function createModHost({ registry = createModRegistry(), events, loadModu
     };
   }
 
-  function registerMod(descriptor) {
+  const registerMod = descriptor => registerOwned(descriptor);
+
+  function registerOwned(descriptor, source) {
     if (disposed) return { ok: false, errors: ['mod host is disposed.'] };
     const checked = validateModDescriptor(descriptor);
     if (!checked.ok) { recordWarning(`rejected mod: ${checked.errors.join(' ')}`); return checked; }
     const mod = checked.descriptor;
     if (quarantined.has(mod.id)) return { ok: false, errors: [`mod "${mod.id}" is quarantined.`] };
-    const record = { id: mod.id, dispose: mod.dispose, disposed: false, retired: false, inRegistry: false, guardedDispose: undefined };
+    const record = { id: mod.id, source, dispose: mod.dispose, disposed: false, retired: false, inRegistry: false, guardedDispose: undefined };
     if (typeof mod.dispose === 'function') record.guardedDispose = () => disposeRecord(record);
     const result = registry.registerMod({
       id: mod.id, apiVersion: MOD_API_VERSION, priority: mod.priority,
@@ -227,8 +229,10 @@ export function createModHost({ registry = createModRegistry(), events, loadModu
   }
 
   const discoveryOps = {
+    rejectedByPath: new Map(),
     apiVersion: MOD_API_VERSION, idPattern: MOD_ID_PATTERN, loadModule, validateDescriptor: validateModDescriptor,
-    registerMod, recordWarning, errorReason, isDisposed: () => disposed, isQuarantined: id => quarantined.has(id),
+    registerMod: registerOwned, unregisterMod, activeSource: id => activeMods.get(id)?.source,
+    recordWarning, errorReason, isDisposed: () => disposed, isQuarantined: id => quarantined.has(id),
     hasActiveMod: id => activeMods.has(id), getWarningCount: () => warningList.length, sliceWarnings: start => warningList.slice(start),
     onLoadError: (stem, error) => (disposed || activeMods.has(stem) ? false : recordQuarantine(stem, error)),
     disposeAborted: (stem, candidate) => {
@@ -253,6 +257,7 @@ export function createModHost({ registry = createModRegistry(), events, loadModu
     disposed = true;
     detachListeners();
     if (wasDisposed) return;
+    discoveryOps.rejectedByPath.clear();
     for (const record of [...activeMods.values()]) retireAndDispose(record, true);
   }
 
