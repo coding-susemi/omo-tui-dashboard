@@ -24,13 +24,36 @@ function assertTodo(pane, language, label) {
   const { frame, target } = renderTodo(snapshot, { ...pane, language });
   const lines = frame.lines.map(line => stripVTControlCharacters(line));
   assertFrame(lines, pane, label);
-  // The current target: named on the Now line, and its marked row is in view.
+  // Compact header: localized title, truthful closed/total and completed/dropped counts.
+  const headDetail = `${todoText(language, 'completed')}:3 · ${todoText(language, 'dropped')}:0`;
+  assert.equal(lines[0], ` ${todoText(language, 'todo')} [3/8]  ${headDetail}`, `${label}: header title/counts`);
+  assert.ok(frame.lines[0].startsWith(
+    ` \x1b[1;36m${todoText(language, 'todo')}\x1b[0m \x1b[1;33m[3/8]\x1b[0m  \x1b[90m${headDetail}\x1b[0m`),
+  `${label}: header emphasis ${JSON.stringify(frame.lines[0])}`);
+  // The current target appears only as its bold body row; the compact frame has no Now or Ask rows.
   const lead = [...target.content].slice(0, 4).join('');
-  assert.ok(lines.some(line => line.startsWith(`${todoText(language, 'now')}: ${lead}`)), `${label}: Now line`);
+  assert.equal(lines.filter(line => line.startsWith('[•] ')).length, 1, `${label}: marked target shown once in frame`);
+  assert.equal(lines.filter(line => line.includes(lead)).length, 1, `${label}: current task text once in frame`);
+  const body = lines.slice(frame.bodyStart, frame.bodyStart + frame.bodyRows);
+  assert.equal(body.filter(line => line.startsWith('[•] ')).length, 1, `${label}: current task shown once`);
+  assert.equal(body.filter(line => line.includes(lead)).length, 1, `${label}: current task text once`);
+  for (const key of ['now', 'ask']) {
+    assert.ok(!lines.some(line => line.trimStart().startsWith(`${todoText(language, key)}:`)),
+      `${label}: duplicate ${key} row`);
+  }
   const range = frame.taskRanges[target.key];
   assert.ok(range.start >= frame.scroll && range.start < frame.scroll + frame.bodyRows, `${label}: target row in view`);
   assert.ok(lines[frame.bodyStart + range.start - frame.scroll].startsWith(`[•] ${lead}`), `${label}: target row`);
   assert.ok(frame.lines[frame.bodyStart + range.start - frame.scroll].startsWith('\x1b[1;36m[•] '), `${label}: bold target row`);
+  const targetLines = frame.lines.slice(frame.bodyStart + range.start - frame.scroll,
+    frame.bodyStart + Math.min(range.end, frame.scroll + frame.bodyRows) - frame.scroll);
+  assert.ok(targetLines.length > 0, `${label}: target rows visible`);
+  for (const line of targetLines) {
+    assert.ok(line.startsWith('\x1b[1;36m'), `${label}: bold target row`);
+    assert.equal(line, `\x1b[1;36m${stripVTControlCharacters(line)}\x1b[0m`, `${label}: target row emphasized to end`);
+  }
+  assert.equal(frame.lines.slice(frame.bodyStart, frame.bodyStart + frame.bodyRows)
+    .filter(line => line.startsWith('\x1b[1;36m')).length, targetLines.length, `${label}: only target rows bold`);
   const footer = lines.at(-1);
   // The footer sits one column in from the pane edge.
   assert.ok(['followOn', 'followShortOn'].some(key => footer.startsWith(` ${todoText(language, key)}`)) &&
