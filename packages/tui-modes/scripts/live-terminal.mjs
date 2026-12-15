@@ -12,7 +12,7 @@ export function events(root) {
   return readFileSync(log, 'utf8').split('\n').slice(0, -1).map(line => JSON.parse(line));
 }
 
-export async function runHost(context, session, exercise) {
+export async function runHost(context, session, exercise, size = { cols: 144, rows: 36 }) {
   const { fixture, runtime, result, evidence } = context;
   const sdk = name => import(pathToFileURL(join(runtime, 'node_modules/@earendil-works', name, 'dist/index.js')));
   const { TerminalSession, TerminalScreen } = await sdk('pi-pty');
@@ -20,8 +20,7 @@ export async function runHost(context, session, exercise) {
   const { env, cwd, root } = fixture;
   const args = [join(runtime, 'dist/bundle/cli.js'), '--tui-mode', 'fullscreen', '--session', session,
     '--no-skills', '--no-prompt-templates', '--no-context-files', '--no-approve', '--offline'];
-  const size = { cols: 144, rows: 36 };
-  const terminal = new TerminalSession({ command: process.execPath, args, cwd, env, ...size, timeoutMs: 180000 });
+  const terminal = new TerminalSession({ command: process.execPath, args, cwd, env, ...size, timeoutMs: 60000 });
   // xterm/headless here ships only Unicode 6 (🚀 = 1 cell), while the
   // fullscreen host and ConPTY use two. Set the provider before parsing
   // any bytes, including on the new terminal built for every resize.
@@ -55,7 +54,7 @@ export async function runHost(context, session, exercise) {
     });
   });
   terminal.onExit(() => updates.emit('paint'));
-  const host = { cwd, args, steps: [] };
+  const host = { cwd, args, size, steps: [] };
   result.hosts.push(host);
 
   function send(keys) {
@@ -85,8 +84,9 @@ export async function runHost(context, session, exercise) {
         const { visibleGrid: lines, cols, rows } = snapshot;
         const buffer = screen.terminal.buffer.active;
         const cell = (x, y) => buffer.getLine(buffer.viewportY + y)?.getCell(x);
+        const thumbAt = x => lines.some((_, i) => /[┃█]/u.test(cell(x, i)?.getChars()));
         view = { ...snapshot, lines, text: lines.join('\n'), cell, records: events(root),
-          scrollbar: lines.some((_, i) => /[┃█]/u.test(cell(cols - 1, i)?.getChars())) };
+          thumbAt, scrollbar: thumbAt(cols - 1) };
         if ((!action || ansi.length > start) && predicate(view)) break;
         if (terminal.exited) throw new Error(`Unexpected exit: ${JSON.stringify(terminal.exitResult)}`);
         await once(updates, 'paint', { signal });

@@ -1,0 +1,132 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { stripVTControlCharacters as plain } from 'node:util';
+import { projectNativeTodo } from '../../todo/src/native-todo.mjs';
+import { workersSections } from '../../dag/src/render.mjs';
+import { createDockPane } from '../src/dock-pane.mjs';
+import { dockSize } from '../src/dock.mjs';
+import { visibleWidth } from '../src/terminal-width.mjs';
+
+function panel(role, data, rows = 21) {
+  const pane = createDockPane(role, {
+    language: 'ko', snapshotGetter: () => data, rows: () => rows, border: text => text,
+  });
+  return {
+    draw(columns = 37) {
+      const lines = pane.render(columns);
+      assert.equal(lines.length, rows);
+      for (const line of lines) {
+        assert(visibleWidth(line) <= columns, line);
+        assert.ok(plain(line).startsWith('┃'));
+      }
+      for (const rule of [lines[1], lines.at(-2)]) assert.equal(plain(rule), '┃' + '─'.repeat(columns - 1));
+      return plain(lines.join('\n'));
+    },
+    mouse: pane.handleMouse,
+  };
+}
+
+test('the responsive split reserves one row between the upper footers and lower headers', () => {
+  assert.deepEqual(dockSize({ columns: 160, rows: 44 }), { width: 74, left: 37, top: 21, bottom: 22 });
+  assert.deepEqual(dockSize({ columns: 120, rows: 19 }), { width: 56, left: 28, top: 9, bottom: 9 });
+  assert.equal(dockSize({ columns: 119, rows: 44 }, 80), undefined);
+  assert.equal(dockSize({ columns: 160, rows: 18 }), undefined);
+  assert.equal(dockSize({ columns: 160, rows: 44 }, 170), undefined);
+});
+
+test('folded Todo phases keep original ordinals and leave pending phases readable', () => {
+  const phases = [
+    { name: '재현', tasks: [{ content: '과거 항목', status: 'completed' }] },
+    { name: '수정', tasks: [{ content: '입력 검사', status: 'in_progress' }] },
+    { name: '검증', tasks: [{ content: '회귀 확인', status: 'pending' }] },
+  ];
+  const todo = projectNativeTodo([{ type: 'custom', customType: 'senpi.todo-state', data: { phases } }]);
+  const view = panel('todo', { todo });
+  const text = view.draw();
+  assert.match(text, /▸ I\. 재현 1\/1/);
+  assert.doesNotMatch(text, /과거 항목/);
+  assert.match(text, /II\. 수정 0\/1.*\n┃\[•\] 입력 검사/);
+  assert.match(text, /III\. 검증 0\/1.*\n┃\[ \] 회귀 확인/);
+  for (const type of ['press', 'drag', 'release']) assert.equal(view.mouse({ type }), undefined);
+  assert.equal(view.mouse({ type: 'wheel', wheelDelta: 1 }).handled, true);
+  assert.match(view.draw(), /과거 항목.*\n.*\n.*\n[\s\S]*Follow OFF/);
+  view.mouse({ type: 'wheel', wheelDelta: -1 });
+  assert.equal(view.draw(), text);
+});
+
+test('a shorter snapshot cannot strand manual scrolling beyond the new follow range', () => {
+  const data = {};
+  const project = count => projectNativeTodo([{ type: 'custom', customType: 'senpi.todo-state',
+    data: { todos: Array.from({ length: count }, (_, i) => ({
+      content: `항목 ${i}`, status: i === count - 1 ? 'in_progress' : 'pending',
+    })) } }]);
+  data.todo = project(30);
+  const view = panel('todo', data, 10);
+  assert.match(view.draw(), /항목 29/);
+  view.mouse({ type: 'wheel', wheelDelta: -1 });
+  assert.match(view.draw(), /Follow OFF/);
+  data.todo = project(2);
+  view.draw(38);
+  view.mouse({ type: 'wheel', wheelDelta: 1 });
+  assert.match(view.draw(38), /Follow ON/);
+});
+
+test('collaboration makes room for the archive without swallowing a pending request or splitting replies', () => {
+  const message = { kind: 'notify', from: '분석', to: '검증', summary: '기록', ok: true };
+  const events = [
+    { ...message, kind: 'ask', id: 'open', summary: '아직 대기', ok: null },
+    ...Array.from({ length: 8 }, () => message),
+    { ...message, kind: 'ask', id: 'recent', summary: '최근 질문', ok: null },
+    { ...message, kind: 'ask', id: 'recent', phase: 'reply', summary: '최근 답변' },
+  ];
+  const collab = { events, status: { state: 'connected' }, advisor: { state: 'on', consults: 2, stops: 0 } };
+  const text = panel('collab', { collab }, 15).draw();
+  assert.match(text, /Collab \[9\/10\]  wait 1/);
+  assert.match(text, /▸ 이전 흐름 7건 완료/);
+  assert.match(text, /아직 대기/);
+  assert.match(text, /최근 질문.*\n┃ ↳ 최근 답변/);
+  assert.match(text, /Advisor ● on.*\n┃ 2 consults · 0 STOP/);
+  assert.doesNotMatch(panel('collab', { collab: { ...collab, advisorScope: 'global' } }).draw(), /2 consults/);
+});
+
+test('Workers folds safe completions only and preserves activity and failures in subtrees', () => {
+  const tasks = [
+    { id: 'old', description: 'CLOSED', status: 'completed' },
+    { id: 'bad', description: 'CHECK', status: 'completed' },
+    { id: 'failed', parentTaskId: 'bad', description: 'FAILED', status: 'failed' },
+    { id: 'root', description: 'RUN', status: 'running', agent: 'deep', model: 'model', turns: 4 },
+    { id: 'child', parentTaskId: 'root', description: 'CHILD', status: 'running' },
+    { id: 'linked', description: 'GRAPH ONLY', status: 'running' },
+  ];
+  const runs = [{ nodes: [{ taskId: 'linked', state: 'running' }] }];
+  const workers = { tasks, ...workersSections({ tasks, runs }) };
+  const text = panel('tasks', { sessionId: 'own', workers, dag: { runs } }).draw();
+  assert.match(text, /Workers \[2\/3\]/);
+  assert.match(text, /▸ 기록 \(1\)/);
+  assert.doesNotMatch(text, /CLOSED|GRAPH ONLY/);
+  assert.match(text, /\[deep\] model.*\n┃▌4 turns/);
+  assert.match(text, /Subtasks \(1\).*\n┃▌↳ .*CHILD/);
+  assert.match(text, /FAILED/);
+});
+
+test('the active graph wins over a newer completed run; folding keeps both dependencies and CJK cell limits', () => {
+  const nodes = [
+    { id: 'a', label: 'HIDDEN', state: 'completed' },
+    { id: 'b', label: '한글', state: 'running' },
+    { id: 'c', label: '준비', state: 'pending' },
+    { id: 'd', label: '대기', state: 'blocked' },
+  ];
+  const edges = [{ from: 'a', to: 'b' }, { from: 'a', to: 'c' }, { from: 'b', to: 'd' }];
+  const runs = [{ id: 'new', name: 'NEW', nodes: [nodes[0]], edges: [], status: 'completed' },
+    { id: 'old', name: '작업'.repeat(30), status: 'running', nodes, edges }];
+  const view = panel('dag', { sessionId: 'own', dag: { runs } });
+  for (const width of [28, 37, 46]) {
+    const text = view.draw(width);
+    assert.match(text, /DAG \[1\/4\].*run 1/);
+    assert.doesNotMatch(text, /HIDDEN|NEW/);
+    assert.match(text, /▸ 완료 1개 · 단계 1–1/);
+    assert.match(text, /├▌.*한글/);
+    assert.match(text, /└ ○ 준비/);
+    assert.match(text, /└ ◌ 대기  ← 한글/);
+  }
+});

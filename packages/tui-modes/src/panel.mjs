@@ -1,5 +1,6 @@
 import { clean } from '../../dag/src/model.mjs';
 import { DEFAULT_CONFIG } from './config.mjs';
+import { mountDock, supportsDock } from './dock.mjs';
 import { subscribeBus } from './lifecycle-scope.mjs';
 import { PRESETS } from './presets.mjs';
 import { renderSummaryLines } from './summary.mjs';
@@ -32,7 +33,7 @@ export function createSidePanel({ pi, tui, theme, config = DEFAULT_CONFIG, snaps
   const resources = new DisposableStack();
   const blockedIds = new Set(), blockingQuestionIds = new Set(), asyncQuestionIds = new Set();
   let uiPromptActive = false, modalOpen = false, enabled = false;
-  let handle, cache;
+  let handle, cache, dock, clock;
   const suppressed = () => uiPromptActive || blockedIds.size > 0 || blockingQuestionIds.size > 0 || modalOpen;
 
   const component = {
@@ -51,12 +52,55 @@ export function createSidePanel({ pi, tui, theme, config = DEFAULT_CONFIG, snaps
   function refresh() {
     if (resources.disposed) return;
     component.invalidate();
+    reconcileDock();
+    dock?.invalidate();
     if (enabled && !suppressed()) tui.requestRender();
+  }
+
+  function releaseDock() {
+    clearInterval(clock);
+    clock = undefined;
+    dock?.dispose();
+    dock = undefined;
+  }
+
+  function reconcileDock() {
+    if (!enabled || dock?.attached() || !supportsDock(tui)) return;
+    const next = mountDock({ tui, theme, language, snapshotGetter, minColumns, suppressed });
+    if (!next) return;
+    dock?.dispose();
+    dock = next;
+    handle?.setHidden(true);
+    if (clock) return;
+    // The source publishes only on data changes. Keep elapsed time moving
+    // without reading the store. A screen switch may rebind the same proxy
+    // to a new renderer without an extension event or a snapshot change.
+    clock = setInterval(() => {
+      reconcileDock();
+      if (dock?.visible()) tui.requestRender();
+    }, 1000);
+    clock.unref?.();
   }
 
   function toggle(next = !enabled) {
     if (resources.disposed || typeof next !== 'boolean') return false;
-    if (enabled === next) return true;
+    if (enabled === next) {
+      reconcileDock();
+      return true;
+    }
+    if (!next) {
+      enabled = false;
+      releaseDock();
+      handle?.setHidden(true);
+      return true;
+    }
+    if (supportsDock(tui)) {
+      enabled = true;
+      reconcileDock();
+      enabled = Boolean(dock?.attached());
+      return enabled;
+    }
+    // Hosts without a fullscreen layout keep the original passive panel.
     if (!handle) {
       handle = tui.showOverlay(component, {
         nonCapturing, anchor, width, minWidth, maxHeight,
@@ -115,6 +159,7 @@ export function createSidePanel({ pi, tui, theme, config = DEFAULT_CONFIG, snaps
   function dispose() {
     if (resources.disposed) return;
     enabled = false;
+    releaseDock();
     reset();
     resources.dispose();
   }
@@ -138,6 +183,8 @@ export function createSidePanel({ pi, tui, theme, config = DEFAULT_CONFIG, snaps
 
   return {
     get enabled() { return enabled; },
+    get supportsDock() { return supportsDock(tui); },
+    get docked() { return dock?.visible() ?? false; },
     get suppressed() { return suppressed(); },
     setModalOpen: transition(open => { modalOpen = open === true; }),
     toggle, refresh, dispose,

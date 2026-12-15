@@ -807,7 +807,8 @@ function historyCardLines(task, tasks, context, draw) {
 
 export function renderFrame(state, { columns = 54, rows = 48, runIndex = 0, scroll = 0, color = true, error = '', language = state?.language ?? 'en',
   selectedNodeId, selectedTaskId, view, viewState, verbose = false, revealSelection = false, notice = '', now = Date.now(), completedExpanded = false,
-  follow = true, runningNodeId, runningTaskId, offline = false, frame = 0, fixed = false, inspectUnfinished = false, dagCompletedExpanded = true } = {}) {
+  follow = true, runningNodeId, runningTaskId, offline = false, frame = 0, fixed = false, inspectUnfinished = false, dagCompletedExpanded = true,
+  dock = false } = {}) {
   columns = Math.max(1, columns - 1);
   rows = Math.max(1, rows);
   const all = state?.runs ?? [];
@@ -877,9 +878,15 @@ export function renderFrame(state, { columns = 54, rows = 48, runIndex = 0, scro
       taskRanges[task.id] = { start, end: body.length };
     }
     if (sections.history.length) {
-      body.push(separator(columns, color, t(language, 'historyCount', { count: sections.history.length })));
+      const folded = dock && !completedExpanded ? completed.size : 0;
+      if (folded) {
+        body.push(paint(fit(`▸ ${t(language, 'historyCount', { count: folded })}`, columns), dim, color));
+      } else {
+        body.push(separator(columns, color, t(language, 'historyCount', { count: sections.history.length })));
+      }
       let historyRows = 0;
       for (const task of sections.history) {
+        if (folded && completed.has(task.id)) continue;
         const lines = drawCard(task, true);
         // Compact history rows run flush; an expanded/detail card keeps the
         // existing separator so its extra depth stays distinct. The section
@@ -901,9 +908,13 @@ export function renderFrame(state, { columns = 54, rows = 48, runIndex = 0, scro
     const runningCount = all.reduce((count, item) => count + item.nodes.filter(node => node.state === 'running').length, 0);
     const runTail = ` · ${t(language, run.status)} · running ${runningCount}${failed ? ` · ${t(language, 'failedCount', { count: failed })}` : ''}${switchHint}`;
     const prefixed = `${t(language, 'selectedRun', { name: run.name })}${runTail}`;
-    const runRoom = columns - width(`DAG [${done}/${run.nodes.length}]`) - 2;
+    const runRoom = (dock ? room : columns) - width(`DAG [${done}/${run.nodes.length}]`) - 2;
+    const name = clean(run.name);
+    const short = ` · ${t(language, 'runningCount', { count: runningCount })}${failed ? ` · ${t(language, 'failedCount', { count: failed })}` : ''}`;
+    const detail = dock && width(name + runTail) > runRoom
+      ? fit(name, Math.max(0, runRoom - width(short))) + short : name + runTail;
     head[0] = headLine('DAG', done, run.nodes.length,
-      all.length > 1 && width(prefixed) <= runRoom ? prefixed : `${clean(run.name)}${runTail}`);
+      all.length > 1 && width(prefixed) <= runRoom ? prefixed : detail);
     const timing = { now, connected: state?.connected, updatedAt: state?.updatedAt, frame };
     const tasks = state?.tasks ?? noTasks, view = taskView(tasks);
     try {
@@ -948,7 +959,7 @@ export function renderFrame(state, { columns = 54, rows = 48, runIndex = 0, scro
   const running = tasksView ? taskRanges[runningTaskId] : graphRanges[targetNodeId];
   let pinnedHeader;
   if (dagFollow && running && available === 1) scroll = running.start;
-  if (dagFollow && running && available > 1) {
+  if (dagFollow && running && available > 1 && (!dock || body.length > available)) {
     const stage = stageRanges.find(stage => stage.nodeIds.includes(targetNodeId));
     if (stage) {
       scroll = stage.start;
@@ -996,6 +1007,7 @@ export function renderFrame(state, { columns = 54, rows = 48, runIndex = 0, scro
     inset + paint(fit(status, room), live ? accent : colors.paused, color),
   ];
   return { text: [...head, ...visible, ...foot].slice(0, rows).join('\n'), scroll: start,
+    ...(dock ? { maxScroll: Math.max(0, body.length - available) } : {}),
     bodyStart: head.length + Number(Boolean(pinnedHeader)), bodyRows, nodeRanges, taskRanges, graphRanges,
     ...(!tasksView ? { stageRanges, pinnedHeader, runId: run?.id, targetNodeId } : {}) };
 }

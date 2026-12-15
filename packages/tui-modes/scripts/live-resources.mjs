@@ -86,8 +86,9 @@ function observeBus(bus, inject) {
   };
 }
 
-function observeOverlays() {
+function observeSurfaces() {
   const overlays = [];
+  const layouts = [];
   const hosts = new WeakMap();
   function mounted(tui, kind, component) {
     const entry = tui.overlayStack.find(item => item.component === component);
@@ -98,9 +99,28 @@ function observeOverlays() {
   }
   function widgetHost(tui) {
     if (hosts.has(tui)) return hosts.get(tui);
+    // The widget receives a scoped facade. Calling the inherited setter
+    // with that facade as `this` would shadow the real fullscreen root.
+    let pending;
+    function setLayoutRoot(component) {
+      const previous = tui.layoutRoot;
+      const result = tui.setLayoutRoot(component);
+      if (previous === component) return result;
+      if (tui.layoutRoot !== component) throw new Error('Native layout root did not change');
+      if (pending && component === pending.original) {
+        pending.record.restored = true;
+        pending = undefined;
+      } else if (!pending) {
+        const record = { wrapped: Boolean(previous && component), restored: false };
+        pending = { original: previous, record };
+        layouts.push(() => ({ ...record, attached: tui.layoutRoot === component }));
+      }
+      return result;
+    }
     const host = Object.create(tui, {
       invalidate: { value: tui.invalidate.bind(tui) },
       requestRender: { value: tui.requestRender.bind(tui) },
+      setLayoutRoot: { value: typeof tui.setLayoutRoot === 'function' ? setLayoutRoot : undefined },
       showOverlay: { value(component, options) {
         const handle = tui.showOverlay(component, options);
         const item = mounted(tui, 'panel', component);
@@ -117,7 +137,7 @@ function observeOverlays() {
   function context(ctx) {
     const ui = Object.create(ctx.ui, {
       setWidget: { value(key, factory, options) {
-        const observed = key === 'tui-modes-summary' && typeof factory === 'function'
+        const observed = typeof factory === 'function'
           ? (tui, theme) => factory(widgetHost(tui), theme) : factory;
         return ctx.ui.setWidget(key, observed, options);
       } },
@@ -139,20 +159,22 @@ function observeOverlays() {
     });
     return Object.create(ctx, { ui: { value: ui } });
   }
-  return { context, check: () => overlays.map(check => check()) };
+  return { context, check: () => ({
+    overlays: overlays.map(check => check()), layouts: layouts.map(check => check()),
+  }) };
 }
 
 export function observeDashboard(pi, inject) {
   const handles = observeHandles();
   const bus = observeBus(pi.events, inject);
-  const overlays = observeOverlays();
+  const surfaces = observeSurfaces();
   // Wrap only the dashboard's context, never patch a shared UI, global
   // timer, prototype, or the probe's own listeners.
   const dashboardPi = Object.create(pi, {
     events: { value: bus.events },
     on: { value(name, handler, options) {
       const scoped = name === 'session_start' || name === 'session_tree'
-        ? (event, ctx) => handler(event, overlays.context(ctx)) : handler;
+        ? (event, ctx) => handler(event, surfaces.context(ctx)) : handler;
       return pi.on(name, scoped, options);
     } },
   });
@@ -161,7 +183,7 @@ export function observeDashboard(pi, inject) {
     async finish() {
       const listeners = bus.check();
       const resources = await handles.finish();
-      return { listeners, resources, overlays: overlays.check() };
+      return { listeners, resources, ...surfaces.check() };
     },
   };
 }

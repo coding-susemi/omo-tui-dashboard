@@ -41,7 +41,7 @@ const isFailure = outcome => outcome === false || (isPlainObject(outcome) && out
 
 export function registerTuiModeCommands(options = {}) {
   const {
-    pi, registry, config, stateStore, resolveActive, applyPreset, togglePanel, openOverlay,
+    pi, registry, config, stateStore, resolveActive, applyPreset, togglePanel, openOverlay, useDock,
     onRendererCommand, onThemeCommand, notify,
   } = options ?? {};
   if (typeof pi?.registerCommand !== 'function') throw new TypeError('pi.registerCommand is required');
@@ -185,6 +185,7 @@ export function registerTuiModeCommands(options = {}) {
   const handleDashboard = guard('Dashboard command', async (args, ctx) => {
     const text = typeof args === 'string' ? args.trim() : args == null ? '' : String(args).trim();
     if (text !== '') return runTuiMode(`set ${text}`, ctx);
+    if (useDock?.()) return togglePanelShortcut(undefined, ctx);
     let overlay = true;
     if (typeof openOverlay === 'function') {
       const result = await openOverlay(ctx);
@@ -210,13 +211,13 @@ export function registerTuiModeCommands(options = {}) {
   });
 
   pi.registerCommand('tui-mode', { description: 'Manage TUI mode presets, panel, renderer, and theme.', handler: handleTuiMode });
-  pi.registerCommand('dashboard', { description: 'Open the dashboard overlay or set a TUI mode preset.', handler: handleDashboard });
+  pi.registerCommand('dashboard', { description: 'Toggle the dashboard or set a TUI mode preset.', handler: handleDashboard });
 
   const shortcuts = [];
   const bindings = isPlainObject(readConfig().keybindings) ? readConfig().keybindings : DEFAULT_CONFIG.keybindings;
   const entries = [
     { action: 'cycle', shortcut: bindings.cycle ?? DEFAULT_CONFIG.keybindings.cycle, description: 'Cycle TUI mode preset', handler: ctx => handleTuiMode('next', ctx) },
-    { action: 'overlay', shortcut: bindings.overlay ?? DEFAULT_CONFIG.keybindings.overlay, description: 'Open dashboard overlay', handler: ctx => handleDashboard('', ctx) },
+    { action: 'overlay', shortcut: bindings.overlay ?? DEFAULT_CONFIG.keybindings.overlay, description: 'Toggle dashboard', handler: ctx => handleDashboard('', ctx) },
     { action: 'panel', shortcut: bindings.panel ?? DEFAULT_CONFIG.keybindings.panel, description: 'Toggle TUI side panel', handler: ctx => togglePanelShortcut(undefined, ctx) },
   ];
   const seen = new Set();

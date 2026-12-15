@@ -41,6 +41,7 @@ export function createModeSurface({ ctx, pi, config, language, saved, registry, 
   });
   const summaryConfig = {
     get preset() { return resolved.slots.summary[0]?.value?.mode ?? resolved.preset; },
+    get docked() { return panel?.docked; },
     footerMode: resolved.config.footerMode,
   };
   const overlay = createDashboardOverlay({ ctx, config: resolved.config, snapshotGetter, theme: localTheme, language,
@@ -175,6 +176,7 @@ export function createModeSurface({ ctx, pi, config, language, saved, registry, 
     update, resolve, toggleOverlay, setThemePreset, setRendererPreset, getModRenderer,
     dispose: () => resources.dispose(),
     get config() { return resolved.config; },
+    get useDock() { return resolved.preset !== 'overlay' && panel?.supportsDock; },
     get themePreset() { return themePreset; },
     get rendererPreset() { return rendererPreset; },
     get revision() { return revision; },

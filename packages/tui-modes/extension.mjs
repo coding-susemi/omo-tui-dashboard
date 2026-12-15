@@ -166,6 +166,7 @@ export default function tuiModes(pi, options = {}) {
           resolveActive: () => surface.config?.preset,
           applyPreset: (preset, patch) => current() && surface.resolve(preset, patch?.overrides),
           togglePanel: enabled => current() && surface.resolve(undefined, { panel: { enabled } }),
+          useDock: () => current() && surface.useDock,
           openOverlay: () => current() && surface.toggleOverlay(),
           onThemeCommand: (value, commandCtx) => current() && surface.setThemePreset(value, commandCtx),
           onRendererCommand: (value, commandCtx) => current() && surface.setRendererPreset(value, commandCtx),

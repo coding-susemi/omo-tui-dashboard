@@ -25,7 +25,9 @@ export function captureCells(root, name, { cols, rows, cell }) {
       const fg = c.isFgDefault() ? 0xe5e5e5 : c.isFgRGB() ? c.getFgColor() : rgb(c.getFgColor());
       const bg = c.isBgDefault() ? 0x111111 : c.isBgRGB() ? c.getBgColor() : rgb(c.getBgColor());
       const colors = c.isInverse() ? [bg, fg] : [fg, bg];
-      out.push([x, y, c.getWidth(), ...colors, Number(Boolean(c.isBold())), c.getChars()].join('\t'));
+      const style = [c.isBold(), c.isItalic(), c.isDim(), c.isStrikethrough(), c.isUnderline(), c.isInvisible()]
+        .reduce((mask, flag, bit) => flag ? mask | (1 << bit) : mask, 0);
+      out.push([x, y, c.getWidth(), ...colors, style, c.getChars()].join('\t'));
     }
   }
   writeFileSync(join(root, name + '.cells'), out.join('\n'));

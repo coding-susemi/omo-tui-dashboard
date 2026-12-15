@@ -9,7 +9,17 @@ export default function probe(pi) {
   const { QA_ROOT: root } = process.env;
   const epoch = randomUUID();
   const ledger = observeDashboard(pi, process.env.QA_FAILED_UNSUBSCRIBE === '1');
-  const api = dashboard(ledger.dashboardPi);
+  // Only the seeded search session has a coordination carrier and advisor.
+  // Exercise the normal snapshot adapter rather than replacing pane output.
+  const host = process.argv.includes(join(root, 'split.jsonl')) ? {
+    [Symbol.for('omo.agent-coordination.api.v1')]: { version: 1, getClient() {} },
+    [Symbol.for('omo.oracle-advisor.v1')]: { runtime: {
+      getSessionStatus: () => 'lead',
+      ledger: { jobFacts: { job_id: 'search', status: 'active', counters: { consults: 2 },
+        opened_at: new Date(Date.now() - 65000).toISOString() } },
+    } },
+  } : undefined;
+  const api = dashboard(ledger.dashboardPi, { host });
   const record = (kind, data) => {
     const { activeListeners, activeTimers, activeOverlays } = api;
     appendFileSync(join(root, 'events.jsonl'), JSON.stringify({

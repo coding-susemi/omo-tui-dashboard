@@ -6,12 +6,14 @@ import { parseArgs } from 'node:util';
 import { installFixture } from './live-fixture.mjs';
 import { events, runHost } from './live-terminal.mjs';
 import { rasterize } from './live-raster.mjs';
-import { exerciseDashboard, exerciseChild, exerciseFailure, recover } from './live-matrix.mjs';
+import { verifySelection } from './live-selection.mjs';
+import { exerciseDashboard, exerciseChild, exerciseFailure, exerciseSplit, recover } from './live-matrix.mjs';
 
 const { values } = parseArgs({ options: {
   evidence: { type: 'string' }, runtime: { type: 'string' }, 'fail-unsubscribe': { type: 'boolean' },
+  'split-only': { type: 'boolean' },
 } });
-assert.ok(values.evidence?.trim(), 'Usage: node qa-live-tui.mjs --evidence <directory> [--runtime <Senpi root>]');
+assert.ok(values.evidence?.trim(), 'Usage: node qa-live-tui.mjs --evidence <directory> [--runtime <Senpi root>] [--split-only]');
 assert.equal(process.platform, 'win32', 'Windows ConPTY and System.Drawing required');
 const runtime = resolve(values.runtime ?? join(homedir(), '.omo/agent/runtime/ebee28e2ffac4faa-4d63ae59570c'));
 assert.ok(existsSync(join(runtime, 'dist/bundle/cli.js')), `Set --runtime to the Senpi runtime: ${runtime}`);
@@ -43,14 +45,18 @@ function alive(pid) {
 }
 
 try {
+  result.selection = await verifySelection(runtime);
   const fixture = installFixture(root, result.commands);
   if (values['fail-unsubscribe']) fixture.env.QA_FAILED_UNSUBSCRIBE = '1';
   const context = { fixture, runtime, evidence, result };
   try {
-    await runHost(context, fixture.main, exerciseDashboard);
-    await runHost(context, fixture.child, exerciseChild);
-    await runHost(context, fixture.main, exerciseFailure);
-    await runHost(context, fixture.main, recover);
+    if (!values['split-only']) {
+      await runHost(context, fixture.main, exerciseDashboard);
+      await runHost(context, fixture.child, exerciseChild);
+      await runHost(context, fixture.main, exerciseFailure);
+      await runHost(context, fixture.main, recover);
+    }
+    await runHost(context, fixture.split, exerciseSplit, { cols: 160, rows: 44 });
     assert.equal(existsSync(join(root, 'unexpected')), false, 'Untrusted mod executed');
     assert.equal(JSON.parse(readFileSync(join(fixture.agent, 'settings.json'))).theme, 'dark');
   } finally {

@@ -132,7 +132,7 @@ export function runningTarget(snapshot, previous) {
 export function renderFrame(snapshot, { columns = 80, rows = 24, language = 'en',
   availability = snapshot?.availability ?? 'waiting', error = '', color = true,
   scroll = 0, askScroll = 0, revealTarget = false, target = snapshot?.target, follow = true, completedExpanded = false,
-  completionFrames = new Map() } = {}) {
+  completionFrames = new Map(), dock = false } = {}) {
   // Keep the terminal's final cell free, as in the existing DAG renderer.
   // ConPTY can otherwise wrap a wide glyph before the following cursor move.
   columns = Math.max(1, Math.floor(columns) - 1);
@@ -158,11 +158,12 @@ export function renderFrame(snapshot, { columns = 80, rows = 24, language = 'en'
     const occurrence = phaseOccurrences.get(phase.name) ?? 0;
     phaseOccurrences.set(phase.name, occurrence + 1);
     const phaseKey = snapshot?.phaseSummaries?.[phaseIndex]?.key ?? JSON.stringify([phase.name, occurrence]);
-    if (isClosedPhase(phase) && !completedExpanded) continue;
-    const folded = !completedExpanded && phase.tasks.length > 0 && !isClosedPhase(phase) && !openPhases.has(phaseIndex);
+    const closed = isClosedPhase(phase);
+    if (closed && !completedExpanded && !dock) continue;
+    const folded = !completedExpanded && (dock ? closed : phase.tasks.length > 0 && !openPhases.has(phaseIndex));
     const start = bodyLines.length;
     const count = counts(phase.tasks);
-    const summary = `${count.closed}/${count.total}${count.dropped ? ` ${t(language, 'dropped')}:${count.dropped}` : ''}${folded ? ' ▸' : ''}`;
+    const summary = `${count.closed}/${count.total}${count.dropped ? ` ${t(language, 'dropped')}:${count.dropped}` : ''}${folded && !dock ? ' ▸' : ''}`;
     // Each phase title is a divider row "─ <ordinal>. name n/m ───"; only the phase holding the
     // current work keeps a colour. The ordinal and counter are budgeted first, so a long name
     // truncates before either is dropped at a supported width.
@@ -175,7 +176,7 @@ export function renderFrame(snapshot, { columns = 80, rows = 24, language = 'en'
     const tail = '─'.repeat(Math.max(0, columns - width(label) - 3));
     bodyLines.push(openPhases.has(phaseIndex) && !isClosedPhase(phase)
       ? `${paint('─ ', 'muted', color)}${paint(label, 'activePhase', color, true)}${paint(` ${tail}`, 'muted', color)}`
-      : paint(`─ ${label} ${tail}`, 'muted', color));
+      : paint(`${dock && folded ? '▸' : '─'} ${label} ${tail}`, 'muted', color));
     const taskOccurrences = new Map();
     if (folded) foldRanges.push({ start, end: bodyLines.length });
     for (const [taskIndex, task] of (folded ? [] : phase.tasks).entries()) {
@@ -236,7 +237,7 @@ export function renderFrame(snapshot, { columns = 80, rows = 24, language = 'en'
   // Following pins the phase that holds the current work to the first body row. A phase too long
   // for the pane keeps its title row on top while the rows under it scroll to the current work.
   let pinned;
-  if (revealTarget && active && bodyRows > 0) {
+  if (revealTarget && active && bodyRows > 0 && (!dock || active.end > bodyRows)) {
     const fits = active.end - active.phaseStart <= bodyRows;
     scroll = fits ? active.phaseStart : Math.max(active.phaseStart, active.start - 1);
     if (!fits && scroll > active.phaseStart) pinned = active.phaseStart;

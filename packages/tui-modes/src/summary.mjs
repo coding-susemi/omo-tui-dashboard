@@ -152,7 +152,7 @@ export function createSummarySurface({ ctx, config = {}, theme, onTui, language 
     return {
       invalidate() { cache = undefined; },
       render(columns) {
-        if (disposed) return [];
+        if (disposed || (!footer && config.docked)) return [];
         const rows = host.terminal?.rows;
         if (cache && cache.columns === columns && cache.rows === rows && cache.snapshot === snapshot &&
           cache.themeRev === themeRev) return cache.lines;

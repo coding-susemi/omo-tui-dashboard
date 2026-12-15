@@ -117,7 +117,29 @@ export function renderFrame({ status, events = [], advisor }, options = {}) {
   bottom.push(divider);
   const height = Math.max(0, rows - top.length - bottom.length - 1);
   const flow = [], owner = [];
-  cards.forEach((card, index) => { for (const row of cardRows(card, columns, color)) { flow.push(row); owner.push(index); } });
+  // Archive only settled history. A late reply never hides a pending or failed request.
+  const groups = cards.map(card => cardRows(card, columns, color));
+  const archived = new Set();
+  if (options.dock && options.follow !== false) {
+    const settled = cards.flatMap((card, index) => card.pending || card.failed ? [] : [index]);
+    let needed = groups.reduce((sum, group) => sum + group.length, 0);
+    for (const index of settled) {
+      if (settled.length - archived.size <= 4 && needed + Number(archived.size > 0) <= height) break;
+      if (index === cards.length - 1) break;
+      archived.add(index);
+      needed -= groups[index].length;
+    }
+  }
+  if (archived.size) {
+    const label = language === 'ko' ? `이전 흐름 ${archived.size}건 완료` :
+      language === 'zh-cn' ? `已完成 ${archived.size}` : `Completed ${archived.size}`;
+    flow.push(paint(fit(`▸ ${label}`, columns), codes.muted, color));
+    owner.push(0);
+  }
+  groups.forEach((group, index) => {
+    if (archived.has(index)) return;
+    for (const row of group) { flow.push(row); owner.push(index); }
+  });
   const maxOffset = Math.max(0, flow.length - height);
   const follow = options.follow !== false;
   const offset = follow ? 0 : Math.min(Math.max(0, options.offset ?? 0), maxOffset);
