@@ -2,6 +2,7 @@ import { hash } from 'node:crypto';
 import { readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { compileActivation } from './mod-activation.mjs';
 import { isPlainObject } from './slot-values.mjs';
 
 const FS_ACCESS_CODES = new Set(['ENOENT', 'ENOTDIR', 'ELOOP', 'EACCES', 'EPERM']);
@@ -9,13 +10,14 @@ const objectRevisions = new WeakMap();
 const claimedObjects = new WeakSet();
 
 export async function defaultLoadModule(filePath) {
-  const url = pathToFileURL(filePath);
+  const url = pathToFileURL(await realpath(filePath));
   // The content namespace identifies the revision, not a reusable live instance.
-  url.hash = hash('sha256', await readFile(filePath));
+  const bytes = await readFile(filePath);
+  url.hash = hash('sha256', bytes);
   const namespace = await import(url.href);
   const exported = namespace.default ?? namespace.mod;
   if (isPlainObject(exported) && typeof exported.dispose === 'function' && !objectRevisions.has(namespace)) {
-    objectRevisions.set(namespace, { href: url.href, instances: 0, pending: new WeakSet() });
+    objectRevisions.set(namespace, { href: url.href, source: bytes.toString('utf8'), pending: new WeakSet() });
   }
   return namespace;
 }
@@ -64,10 +66,10 @@ async function importDiscoveredDescriptor(hostOps, { stem, filePath, previous, s
     if (revision.pending.has(hostOps) || activeSource(stem)?.namespace === modNs) return { skipped: true };
     revision.pending.add(hostOps);
     try {
-      const index = revision.instances++;
-      if (index > 0) {
-        const fresh = await import(`${revision.href}.${index}`);
-        raw = fresh.default ?? fresh.mod;
+      if (claimedObjects.has(raw)) {
+        revision.activation ??= compileActivation(revision);
+        const activate = await revision.activation;
+        raw = (await activate()).descriptor;
       }
       if (claimedObjects.has(raw)) return failed(new TypeError('mod re-exported a previously owned descriptor'));
       claimedObjects.add(raw);
