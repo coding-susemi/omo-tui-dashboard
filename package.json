@@ -14,7 +14,8 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "test": "node --test test/*.test.mjs",
-    "test:package": "node scripts/verify-package.mjs"
+    "test:package": "node scripts/verify-package.mjs",
+    "package:mod": "node scripts/package-mod-release.mjs"
   },
-  "repository": { "type": "git", "url": "git+https://github.com/grim-susemi/omo-herdr-dashboard.git" }
+  "repository": { "type": "git", "url": "git+https://github.com/coding-susemi/omo-herdr-dashboard.git" }
 }

@@ -1,25 +1,90 @@
 # OmO Herdr Dashboard
 
-One extension, one command, one repository for native Todo, ordinary workers, workflow DAGs and the collaboration pane.
+One extension, one command, one repository for native Todo, ordinary workers, workflow DAGs, the collaboration pane, and the responsive TUI modes surface.
 
-Inside OmO running in Herdr, enter `/dashboard`. It opens all four views and explicitly reopens closed views. The dashboard uses a band layout: Todo is a wide band across the top of the dashboard area, and below it the collaboration pane sits on the left, ordinary workers in the middle and DAG on the right. A new managed dashboard gives the conversation the left half of the terminal and the dashboard the right half.
+## Split TUI & Controls (`Senpi >= 2026.12.13`)
 
-Verified faults repair automatically. A view closed explicitly by its owner, or closed without an authoritative absence proof, stays closed across automatic updates and reloads until a fresh `/dashboard` command. That suppression is policy A: lifecycle events do not clear a recorded close, while a newer explicit command can restore the view. A role that is already bound correctly is not split, resized or relaunched merely because its width changed.
+On **Senpi `>= 2026.12.13`** in fullscreen mode, `omo-herdr-dashboard` mounts a **right-docked 2x2 split TUI** alongside your live chat transcript and editor without stealing input focus:
 
-Existing conversations keep their current columns layout after an upgrade, restart or `/reload`. Automatic paths leave the conversation's geometry and input focus unchanged. Running `/dashboard` changes a columns dashboard to the band in place without resizing the conversation. Swaps may briefly select a dashboard pane; the migration ends with focus on the conversation. Unmanaged mode keeps its current layout.
+```
+┌─────────────────────────┬───────────────┬───────────────┐
+│                         │ Todo          │ Collab        │
+│   Chat Transcript       ├───────────────┼───────────────┤
+│   & Editor (focus)      │ Workers       │ DAG           │
+└─────────────────────────┴───────────────┴───────────────┘
+```
 
-Each view follows current work automatically. Click to inspect a card, drag vertically or use the mouse wheel to browse without moving the other views. Leaving the view restores automatic tracking; reopening also starts in automatic mode. The footer shows tracking and connection status instead of a keyboard legend. Closed Todo groups can be expanded by clicking their summary. Terminals must support SGR mouse and focus reporting. Existing keyboard controls remain available without occupying the screen.
+- **Top-left**: `Todo` — phased checklist and current active step
+- **Top-right**: `Collab` — live coordination flow, replies, and advisor status
+- **Bottom-left**: `Workers` — active and chronological historical worker roots
+- **Bottom-right**: `DAG` — active workflow graph / stages with live status
+- **Per-pane wheel scroll**: scroll any of the four panes independently with the mouse wheel; scrolling back to the follow anchor restores automatic tracking
+- **Auto-fold below `120` columns**: when terminal width drops under `120` columns (or height under `19` rows), the right-docked 2x2 split automatically folds away so the chat pane keeps full width, and reappears automatically when widened
+- **Prompt & modal suppression**: automatically yields during `ui_prompt_start`, blocking `ask_user_question` prompts, host block overlays, and the modal overlay
 
-Workers shows every eligible root once. Active work stays above a chronological history section, oldest to newest; completed, cancelled, failed and paused roots remain present instead of disappearing from the list. Expanding a card or opening full details changes how much you read, never which roots exist. Scroll and keyboard navigation reach every historical root, and a manual scroll position or selected task survives status updates. Todo phase headings keep their original ordinal (for example `II. Build 3/5`) even when an earlier phase is hidden or folded.
+### Older `omo` / `pi` Fallback
 
-`/dashboard` returns a bounded composite result after at most five seconds. It reports core readiness and Collab readiness separately, and claims four-pane completion only when the core is READY and the same scoped binding has a live Collab viewer with first-paint proof. A timeout returns pending/waiting, never success; a disabled environment, a too-narrow band, a late paint or a failed recovery stays partial. A later valid paint updates the current state without sending a second terminal command response.
+On hosts older than `Senpi 2026.12.13` (without fullscreen `setLayoutRoot` / `getMountedRoots` support), the extension automatically falls back to the **non-capturing passive summary panel** and **interactive 4-tab modal overlay** (`Todo`, `Workers`, `DAG`, `Collab`), while retaining multi-pane Herdr `/dashboard` coordination where supported.
 
-Compact child cards keep their counted group heading and arrow, without repeating the child label or adding depth-based indentation. Role/model wrapping, metrics and folding remain available.
+### Commands & Shortcuts
 
-Build with Node 24 or newer: `npm run build`. Install the built package with `node bin/omo-herdr-dashboard.mjs install --agent-dir <your-agent-directory> --lang ko`. Use `--dry-run` first to inspect the exact paths. The installer registers only `omo-herdr-dashboard.js`, retains prior generations, backs up managed legacy Todo/DAG entries, and preserves their runtime state directories. Restart or `/reload` the parent OmO session after installation. Foreign extension entries are never replaced.
+- `/dashboard` — toggles the right-docked 2x2 split (or opens the 4-tab modal overlay on fallback hosts, and triggers legacy Herdr four-pane recovery when applicable); `/dashboard <preset>` switches `/tui-mode` preset
+- `Alt+O` — toggles the right-docked 2x2 split (or passive summary side panel)
+- `Alt+G` — toggles the dashboard command binding (right-docked split on dock-capable hosts, 4-tab modal overlay on fallback hosts)
+- `Alt+M` — cycles `/tui-mode` presets (`standard`, `minimal`, `compact`, `verbose`, `side-panel`, `overlay`)
+- `/tui-mode <list|current|set <preset>|next|prev|reload|panel on|off|renderer <preset>|theme <preset>>` — inspects or switches TUI mode presets, panel state, tool renderers, and themes
 
-Source is maintained together under `packages/todo` and `packages/dag`. Their original Git history and MIT notices are retained. The unified entry and installer live at the repository root. No global OmO engine, game file or unrelated extension is modified. All current changes are maintained as commits in this repository's `main` branch. Component packages are private; upstream upload and npm publication are disabled.
+## Requirements
 
-If a role is closed or the geometry is invalid, issue `/dashboard` from the conversation pane. The command may rebuild the owned role panes to restore the band. A recorded close is respected until that explicit command; unverified absence is reported as a wait rather than treated as permission to take over. Role pane IDs can change; native Todo data and independent view preferences persist. Merely receiving an update does not reopen a manually closed view.
+- **Node.js `>= 24`** (no runtime npm dependencies needed for installation)
+- **Senpi `>= 2026.12.13`** for the right-docked 2x2 split TUI (older `omo` / `pi` hosts use the passive fallback summary / overlay)
+- Terminals supporting SGR mouse and focus reporting for mouse-wheel pane scrolling
 
-See [current verification](VERIFICATION.md) for the observed behavior, test scope and limitations. Component READMEs and historical QA scripts describe their original standalone installations; use this root entry and installer for the unified dashboard.
+## 1-Command Install
+
+See [INSTALL-ONECLICK.md](INSTALL-ONECLICK.md) for full one-command / one-click setup instructions (English + Korean summary).
+
+### From Standalone Release ZIP (No npm registry access needed)
+
+Extract `omo-herdr-dashboard-v0.1.0-split.zip` and run one command inside the extracted folder:
+
+```powershell
+# Windows (cmd / PowerShell)
+.\install-mod.cmd --lang ko
+```
+
+```bash
+# Cross-platform Node >= 24
+node install-mod.mjs --lang ko
+```
+
+Use `--agent-dir <path>` to target a specific agent directory (defaults to `OMO_CODING_AGENT_DIR`, `SENPI_CODING_AGENT_DIR`, or `~/.omo/agent`), `--lang en|ko|zh-cn` (default `en`), and `--dry-run` to preview exact paths.
+
+### From Git Clone
+
+```bash
+git clone https://github.com/coding-susemi/omo-herdr-dashboard.git
+cd omo-herdr-dashboard
+node scripts/install-mod.mjs --lang ko
+```
+
+Or build and run the CLI directly:
+
+```bash
+npm run build
+node bin/omo-herdr-dashboard.mjs install --agent-dir <your-agent-directory> --lang ko
+```
+
+Restart or run `/reload` in your parent OmO / Senpi session after installation.
+
+## Installer Safety & Architecture
+
+The installer registers only `extensions/omo-herdr-dashboard.js`, retains prior `generation-NNNNNN` backups under `<agent-dir>/herdr-dashboard/integration/`, safely backs up and migrates managed legacy Todo/DAG entries, preserves runtime state directories, and refuses to overwrite foreign extension files.
+
+Source is maintained under `packages/todo`, `packages/dag`, `packages/coordination`, and `packages/tui-modes`. Root build and packaging checks:
+
+- `npm run build` — builds `dist/` and syntax/import-checks all runtime modules
+- `npm run test:package` — verifies `npm pack`, offline tarball install, and module SHA-256 integrity
+- `npm run package:mod` — builds a standalone redistributable mod ZIP + `SHA256SUMS`
+
+See [VERIFICATION.md](VERIFICATION.md) for historical verification records and baseline details.
