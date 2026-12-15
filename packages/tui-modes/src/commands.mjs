@@ -1,11 +1,13 @@
 import { DEFAULT_CONFIG, RESERVED_SHORTCUTS } from './config.mjs';
 import { DEFAULT_PRESET, PRESET_NAMES } from './presets.mjs';
+import { TOOL_RENDER_PRESETS } from './renderers.mjs';
 import { createSessionStateStore, resolveStateDir } from './session-state.mjs';
+import { isKnownThemePreset } from './theme-presets.mjs';
 
 export { createSessionStateStore, resolveStateDir, sessionStatePath } from './session-state.mjs';
 
 const STATE_VERSION = 1;
-const VALUE_PATTERN = /^[a-z][a-z0-9-]{0,40}$/;
+const RENDERER_PRESET_SET = new Set(['off', ...TOOL_RENDER_PRESETS]);
 const USAGE = 'Usage: /tui-mode <list|current|set <preset>|next|prev|reload|panel on|off|renderer <preset>|theme <preset>>';
 const EMPTY_STATE = Object.freeze({ version: STATE_VERSION, preset: null, panelEnabled: null, renderer: null, theme: null });
 
@@ -28,8 +30,8 @@ function normalizeState(raw) {
   if (!isPlainObject(raw)) return state;
   if (typeof raw.preset === 'string' && PRESET_NAMES.includes(raw.preset)) state.preset = raw.preset;
   if (typeof raw.panelEnabled === 'boolean') state.panelEnabled = raw.panelEnabled;
-  if (typeof raw.renderer === 'string' && VALUE_PATTERN.test(raw.renderer)) state.renderer = raw.renderer;
-  if (typeof raw.theme === 'string' && VALUE_PATTERN.test(raw.theme)) state.theme = raw.theme;
+  if (typeof raw.renderer === 'string' && RENDERER_PRESET_SET.has(raw.renderer)) state.renderer = raw.renderer;
+  if (typeof raw.theme === 'string' && isKnownThemePreset(raw.theme)) state.theme = raw.theme;
   return state;
 }
 
@@ -157,7 +159,8 @@ export function registerTuiModeCommands(options = {}) {
     }
     if (command === 'renderer' || command === 'theme') {
       const value = parts.length === 2 ? parts[1].toLowerCase() : '';
-      if (!VALUE_PATTERN.test(value)) return fail(ctx, `Invalid ${command} preset. ${USAGE}`);
+      const valid = command === 'theme' ? isKnownThemePreset(value) : RENDERER_PRESET_SET.has(value);
+      if (!valid) return fail(ctx, `Invalid ${command} preset. ${USAGE}`);
       const handler = command === 'renderer' ? onRendererCommand : onThemeCommand;
       if (typeof handler === 'function' && isFailure(await handler(value, ctx))) {
         return fail(ctx, `${command} "${value}" was rejected.`);

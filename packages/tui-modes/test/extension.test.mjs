@@ -263,3 +263,23 @@ test('worker, child, RPC and headless contexts never read config or mount widget
   }
   assert.equal(reads, 0);
 });
+
+test('/tui-mode theme and renderer invalidate+requestRender without setTheme and persist per session', async t => {
+  const f = await fixture(t);
+  let invalidations = 0, renders = 0, setThemeCalls = 0;
+  f.ctx.ui.setTheme = () => { setThemeCalls++; };
+  f.screen.ui.invalidate = () => { invalidations++; };
+  f.screen.ui.requestRender = () => { renders++; };
+  await f.start();
+  assert.deepEqual(await f.command('theme oled'), { ok: true, command: 'theme', theme: 'oled' });
+  assert.deepEqual(await f.command('renderer compact'), { ok: true, command: 'renderer', renderer: 'compact' });
+  assert.equal(invalidations, 2);
+  assert.ok(renders >= 2);
+  assert.equal(setThemeCalls, 0);
+  assert.equal((await f.command('theme unknown')).ok, false);
+  assert.equal((await f.command('renderer unknown')).ok, false);
+  await f.dispatch('session_tree');
+  const cur = await f.command('current');
+  assert.equal(cur.theme, 'oled');
+  assert.equal(cur.renderer, 'compact');
+});

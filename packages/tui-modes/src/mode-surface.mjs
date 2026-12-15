@@ -2,8 +2,12 @@ import { sanitizeText } from './lifecycle-scope.mjs';
 import { createDashboardOverlay } from './overlay.mjs';
 import { createSidePanel } from './panel.mjs';
 import { PRESET_NAMES } from './presets.mjs';
+import { TOOL_RENDER_PRESETS } from './renderers.mjs';
 import { createSummarySurface } from './summary.mjs';
 import { truncateToWidth } from './terminal-width.mjs';
+import { createDynamicLocalTheme, isKnownThemePreset, resolveLayoutPreset, resolveThemePreset } from './theme-presets.mjs';
+
+const RENDERER_PRESET_SET = new Set(['off', ...TOOL_RENDER_PRESETS]);
 
 // A slot receives a detached snapshot, never the store or the host UI.
 function slotLines(entry, snapshot, options) {
@@ -19,14 +23,27 @@ export function createModeSurface({ ctx, pi, config, language, saved, registry, 
   const preset = PRESET_NAMES.includes(saved?.preset) ? saved.preset : config.preset;
   let overrides = typeof saved?.panelEnabled === 'boolean' ? { panel: { enabled: saved.panelEnabled } } : {};
   let resolved = registry.resolve({ config: { ...config, preset }, overrides });
+  let themePreset = isKnownThemePreset(saved?.theme)
+    ? saved.theme
+    : resolveThemePreset(resolved.config.themePreset);
+  let rendererPreset = RENDERER_PRESET_SET.has(saved?.renderer)
+    ? saved.renderer
+    : (resolved.config.builtinToolRenderers && resolved.config.builtinToolRenderers !== 'off'
+      ? resolved.config.builtinToolRenderers
+      : 'standard');
   let snapshot, tui, panel, modalOpen = false, revision = 0;
   let layers = new DisposableStack();
   const snapshotGetter = () => snapshot;
+  const localTheme = createDynamicLocalTheme({
+    getBaseTheme: () => ctx.ui?.theme,
+    getThemePreset: () => themePreset,
+    getModTheme: () => resolved.slots.theme[0]?.value ?? null,
+  });
   const summaryConfig = {
     get preset() { return resolved.slots.summary[0]?.value?.mode ?? resolved.preset; },
     footerMode: resolved.config.footerMode,
   };
-  const overlay = createDashboardOverlay({ ctx, config: resolved.config, snapshotGetter, language,
+  const overlay = createDashboardOverlay({ ctx, config: resolved.config, snapshotGetter, theme: localTheme, language,
     onVisibilityChange(open) {
       modalOpen = open;
       panel?.setModalOpen(open);
@@ -37,8 +54,14 @@ export function createModeSurface({ ctx, pi, config, language, saved, registry, 
     if (tui === host || resources.disposed) return;
     panel?.dispose();
     tui = host;
-    panel = createSidePanel({ pi, tui, config: resolved.config, theme: ctx.ui.theme, snapshotGetter, language });
+    panel = createSidePanel({ pi, tui, config: resolved.config, theme: localTheme, snapshotGetter, language });
     panel.setModalOpen(modalOpen);
+  }
+
+  function invalidateTui(activeCtx) {
+    const hostTui = tui ?? activeCtx?.tui ?? activeCtx?.ui?.tui;
+    hostTui?.invalidate?.();
+    hostTui?.requestRender?.();
   }
 
   function render(entry, columns) {
@@ -104,13 +127,44 @@ export function createModeSurface({ ctx, pi, config, language, saved, registry, 
     return accepted.promise;
   }
 
+  function setThemePreset(next, activeCtx) {
+    if (resources.disposed || !isKnownThemePreset(next)) return false;
+    themePreset = next;
+    revision++;
+    panel?.refresh();
+    if (snapshot) update(snapshot);
+    else summary.update(undefined, revision);
+    invalidateTui(activeCtx);
+    return { ok: true, theme: themePreset };
+  }
+
+  function setRendererPreset(next, activeCtx) {
+    if (resources.disposed || !RENDERER_PRESET_SET.has(next)) return false;
+    rendererPreset = next;
+    revision++;
+    invalidateTui(activeCtx);
+    return { ok: true, renderer: rendererPreset };
+  }
+
+  function getModRenderer(query) {
+    if (resources.disposed || !query) return null;
+    const slotKey = query.slot === 'entry'
+      ? 'entryRenderer'
+      : query.slot === 'message'
+        ? 'messageRenderer'
+        : 'toolRenderer';
+    const entry = resolved.slots[slotKey]?.[0];
+    if (!entry) return null;
+    return { [slotKey]: entry };
+  }
+
   let summary;
   try {
     resources.defer(() => panel?.dispose());
     resources.defer(() => overlay.dispose());
     resources.defer(() => layers.dispose());
     for (const warning of resolved.warnings) notify(warning);
-    summary = createSummarySurface({ ctx, config: summaryConfig, onTui, language });
+    summary = createSummarySurface({ ctx, config: summaryConfig, theme: localTheme, onTui, language });
     resources.defer(() => summary.dispose());
     widgets();
   } catch (error) {
@@ -118,8 +172,14 @@ export function createModeSurface({ ctx, pi, config, language, saved, registry, 
     throw error;
   }
   return {
-    update, resolve, toggleOverlay, dispose: () => resources.dispose(),
+    update, resolve, toggleOverlay, setThemePreset, setRendererPreset, getModRenderer,
+    dispose: () => resources.dispose(),
     get config() { return resolved.config; },
+    get themePreset() { return themePreset; },
+    get rendererPreset() { return rendererPreset; },
+    get revision() { return revision; },
+    get theme() { return localTheme; },
+    get layout() { return resolveLayoutPreset(resolved.slots.layout[0]?.value ?? resolved.config.layoutPreset); },
     get activeOverlays() { return Number(panel?.enabled === true) + Number(modalOpen); },
   };
 }

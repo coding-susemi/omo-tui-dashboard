@@ -12,6 +12,7 @@ import { MOD_EVENT_CHANNELS } from './src/mod-contract.mjs';
 import { createSessionMods } from './src/session-mods.mjs';
 import { createDataSource } from './src/sources.mjs';
 import { createModeSurface } from './src/mode-surface.mjs';
+import { registerBuiltinRenderers } from './src/renderer-registration.mjs';
 
 async function locale(warn) {
   try {
@@ -29,13 +30,28 @@ const eligible = ctx => ctx?.hasUI === true && ctx.mode === 'tui' &&
 
 export default function tuiModes(pi, options = {}) {
   if (pi.sessionKind === 'worker') return;
-  const { env = process.env, readConfig = loadConfig, createDataSource: makeSource = createDataSource,
-    createSurface = createModeSurface } = options;
+  const { env = process.env, platform = process.platform, readConfig = loadConfig,
+    createDataSource: makeSource = createDataSource, createSurface = createModeSurface } = options;
   const prompts = new EventEmitter();
   const shortcuts = new Set();
   let owner, lifecycle, generation = 0;
   let mods = createSessionMods(pi.events);
   let retiring = Promise.resolve();
+
+  // Register owned custom entry renderers at extension load so resumed sessions
+  // can render tui-modes:status / tui-modes:notice immediately; tool overrides stay opt-in.
+  registerBuiltinRenderers({
+    pi,
+    cwd: pi.cwd ?? process.cwd(),
+    env,
+    platform,
+    builtinToolRenderers: 'off',
+    getPreset: () => owner?.surface?.rendererPreset ?? 'standard',
+    getRevision: () => owner?.surface?.revision ?? 0,
+    getThemePreset: () => owner?.surface?.themePreset ?? 'default',
+    getModRenderers: query => owner?.surface?.getModRenderer?.(query) ?? null,
+    onError: info => owner?.notify?.(info.message, 'warning'),
+  });
 
   // Commands are catalogued at extension load. Bind their actual handlers to the
   // session's own store, never a mutable pointer shared across async saves.
@@ -94,7 +110,7 @@ export default function tuiModes(pi, options = {}) {
       env.OMO_CODING_AGENT_DIR || env.PI_CODING_AGENT_DIR || join(homedir(), '.omo', 'agent'));
     const cwd = ctx.cwd ?? pi.cwd ?? process.cwd();
     const stateStore = createSessionStateStore({ sessionId, stateDir: resolveStateDir({ agentDir, env }) });
-    const session = { sessionId, handlers: new Map(), command: Promise.resolve(),
+    const session = { sessionId, handlers: new Map(), command: Promise.resolve(), notify,
       reportError: error => notify(errorReason(error), 'error') };
     catalog.attach(notify);
     const controller = new AbortController();
@@ -123,6 +139,19 @@ export default function tuiModes(pi, options = {}) {
           off: prompts.off.bind(prompts) }, config, language, saved, registry, host, notify, scope });
         session.surface = surface;
         scope.addWidget(() => surface.dispose());
+        const toolRenderers = registerBuiltinRenderers({
+          pi, cwd, env, platform,
+          builtinToolRenderers: config.builtinToolRenderers ?? 'off',
+          includeEntries: false,
+          getPreset: () => surface.rendererPreset,
+          getRevision: () => surface.revision,
+          getThemePreset: () => surface.themePreset,
+          getModRenderers: query => surface.getModRenderer(query),
+          onError: info => notify(info.message, 'warning'),
+          onWarning: message => notify(message, 'warning'),
+        });
+        session.renderers = toolRenderers;
+        scope.addListener(() => toolRenderers.dispose());
         for (const channel of [MOD_EVENT_CHANNELS.register, MOD_EVENT_CHANNELS.unregister]) {
           scope.on(pi.events, channel, () => { if (current()) surface.resolve(); });
         }
@@ -138,6 +167,8 @@ export default function tuiModes(pi, options = {}) {
           applyPreset: (preset, patch) => current() && surface.resolve(preset, patch?.overrides),
           togglePanel: enabled => current() && surface.resolve(undefined, { panel: { enabled } }),
           openOverlay: () => current() && surface.toggleOverlay(),
+          onThemeCommand: (value, commandCtx) => current() && surface.setThemePreset(value, commandCtx),
+          onRendererCommand: (value, commandCtx) => current() && surface.setRendererPreset(value, commandCtx),
         });
       },
     });
@@ -185,7 +216,10 @@ export default function tuiModes(pi, options = {}) {
   return {
     dispose: stop,
     get activeListeners() { return (lifecycle?.live.activeListeners ?? 0) + (mods?.host.activeListeners ?? 0); },
-    get activeTimers() { return (lifecycle?.live.activeTimers ?? 0) + Number(Boolean(lifecycle?.timer)); },
+    get activeTimers() {
+      return (lifecycle?.live.activeTimers ?? 0) + Number(Boolean(lifecycle?.timer)) +
+        (owner?.renderers?.activeTimers?.() ?? 0);
+    },
     get activeOverlays() { return owner?.surface.activeOverlays ?? 0; },
   };
 }
