@@ -4,6 +4,7 @@ import {
   NOTICE_ENTRY_TYPE, STATUS_ENTRY_TYPE, isSameStatusEntry, registerOwnedEntryRenderers, resolveModFor,
 } from './entry-renderers.mjs';
 import { createShellTimerGuard } from './shell-timer-guard.mjs';
+import { revokeManagedTools } from './renderer-revocation.mjs';
 import { createLocalTheme } from './theme-presets.mjs';
 
 export { NOTICE_ENTRY_TYPE, STATUS_ENTRY_TYPE, isSameStatusEntry };
@@ -75,42 +76,11 @@ function createEngineTool(engine, toolName, cwd) {
   return null;
 }
 
-function revocationWarning(reason, sorted) {
-  const list = sorted.join(', ');
-  return reason === 'daemon'
-    ? `tui-modes: OMO_TOOLS_VIA_DAEMON added (${list}); host cannot unregister overrides. Stale executors fail-closed; run /reload for daemon routing.`
-    : `tui-modes: builtinToolRenderers="${reason}"; host cannot unregister (${list}). Stale executors fail-closed; run /reload to restore bootstrapRuntime tools.`;
-}
-
-function revokeManagedTools({ pi, hostState, names, reason, warnings, onWarning }) {
-  const canUnregister = typeof pi?.unregisterTool === 'function';
-  const revoked = [], unrevokable = [];
-  for (const toolName of names) {
-    const record = hostState.registeredTools.get(toolName);
-    if (!record) continue;
-    record.guard?.clearAll();
-    revoked.push(toolName);
-    if (canUnregister) { pi.unregisterTool(toolName); hostState.registeredTools.delete(toolName); }
-    else { record.revokedReason = reason; unrevokable.push(toolName); }
-  }
-  if (unrevokable.length > 0) {
-    const sorted = [...unrevokable].sort();
-    const key = `${reason}:${sorted.join(',')}`;
-    if (hostState.lastRevocationKey !== key) {
-      hostState.lastRevocationKey = key;
-      const message = revocationWarning(reason, sorted);
-      warnings.push(message);
-      onWarning?.(message);
-    }
-  }
-  return { revoked, unrevokable };
-}
-
 function buildToolRecord({ toolName, baseDef, existing, hostState, cwd, TextCtor }) {
   const originalRenderCall = typeof baseDef.renderCall === 'function' ? baseDef.renderCall : undefined;
   const originalRenderResult = typeof baseDef.renderResult === 'function' ? baseDef.renderResult : undefined;
   const activeTimers = new Set();
-  const record = { toolName, baseDef, activeTimers, guard: null, revokedReason: null };
+  const record = { registered: false, activeTimers, guard: null, revokedReason: null };
   const getLocalTheme = hostTheme => createLocalTheme(hostTheme, hostState.callbacks.getThemePreset?.());
   const isRevoked = () => record.revokedReason !== null || isDaemonTool(toolName, hostState.callbacks.getEnv?.());
   const dispatchOpts = {
@@ -157,7 +127,8 @@ function buildToolRecord({ toolName, baseDef, existing, hostState, cwd, TextCtor
   const renderResult = (res, opts, theme, ctx) => {
     if (!isRevoked()) return activeResult(res, opts, theme, ctx);
     if (record.guard) {
-      return record.guard.renderNativeResult(res, opts, theme, ctx, { disposed: hostState.disposed });
+      const disposed = hostState.disposed || hostState.registeredTools.get(toolName) !== record;
+      return record.guard.renderNativeResult(res, opts, theme, ctx, { disposed });
     }
     const nativeCtx = ctx && typeof ctx === 'object' ? (ctx.cwd ? ctx : { ...ctx, cwd }) : { cwd };
     return safeNative(originalRenderResult, `${toolName}: revoked`, [res, opts, theme, nativeCtx]);
@@ -185,13 +156,30 @@ function buildToolRecord({ toolName, baseDef, existing, hostState, cwd, TextCtor
   return record;
 }
 
-export function registerBuiltinRenderers({
+export function registerBuiltinRenderers(options = {}) {
+  const { pi } = options;
+  const hostState = getHostState(pi);
+  try {
+    return registerRenderers(options, hostState);
+  } catch (error) {
+    if (hostState) {
+      try {
+        revokeManagedTools({ pi, hostState, reason: 'failed', onWarning: options.onWarning });
+      } catch {
+        // Even a failing host warning sink must not mask the registration error.
+        throw error;
+      }
+    }
+    throw error;
+  }
+}
+
+function registerRenderers({
   pi, cwd = process.cwd(), env = process.env, platform = process.platform,
   builtinToolRenderers, getPreset, getRevision, getThemePreset, getModRenderers,
   onError, onWarning, TextCtor, includeEntries = true,
-} = {}) {
+}, hostState) {
   const warnings = [], tools = [], skippedTools = {};
-  const hostState = getHostState(pi);
   const entries = includeEntries
     ? registerOwnedEntryRenderers({ pi, getPreset, getRevision, getThemePreset, getModRenderers, onError, TextCtor })
     : [];
@@ -206,14 +194,7 @@ export function registerBuiltinRenderers({
     return total;
   };
   const dispose = () => {
-    if (!hostState) return;
-    hostState.disposed = true;
-    const canUnregister = typeof pi?.unregisterTool === 'function';
-    for (const [toolName, record] of [...hostState.registeredTools.entries()]) {
-      record.guard?.clearAll();
-      if (canUnregister) { pi.unregisterTool(toolName); hostState.registeredTools.delete(toolName); }
-      else if (record.revokedReason === null) record.revokedReason = 'disposed';
-    }
+    if (hostState) revokeManagedTools({ pi, hostState, reason: 'disposed' });
   };
   const resultOf = (skipped, revokedTools = [], unrevokableTools = []) => ({
     entries, tools, skipped, skippedTools, warnings, revokedTools, unrevokableTools,
@@ -223,7 +204,7 @@ export function registerBuiltinRenderers({
   const mode = builtinToolRenderers !== undefined ? builtinToolRenderers : (typeof getPreset === 'function' ? getPreset() : 'off') ?? 'off';
   if (mode === 'off') {
     if (hostState && hostState.registeredTools.size > 0) {
-      const { revoked, unrevokable } = revokeManagedTools({ pi, hostState, names: [...hostState.registeredTools.keys()], reason: 'off', warnings, onWarning });
+      const { revoked, unrevokable } = revokeManagedTools({ pi, hostState, reason: 'off', warnings, onWarning });
       return resultOf('off', revoked, unrevokable);
     }
     return resultOf('off');
@@ -254,8 +235,10 @@ export function registerBuiltinRenderers({
     if (!baseDef) { skippedTools[toolName] = 'no-factory'; continue; }
     if (typeof baseDef.execute !== 'function') { skippedTools[toolName] = 'no-execute'; continue; }
     const record = buildToolRecord({ toolName, baseDef, existing: existingTools.get(toolName), hostState, cwd, TextCtor });
-    pi.registerTool(record.definition);
+    // The host may retain or repaint the definition even if registration throws.
     hostState?.registeredTools.set(toolName, record);
+    pi.registerTool(record.definition);
+    record.registered = true;
     tools.push(toolName);
   }
 
