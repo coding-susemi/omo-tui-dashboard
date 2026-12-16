@@ -12,6 +12,7 @@ import { MOD_EVENT_CHANNELS } from './src/mod-contract.mjs';
 import { createSessionMods } from './src/session-mods.mjs';
 import { createDataSource } from './src/sources.mjs';
 import { createModeSurface } from './src/mode-surface.mjs';
+import { createQuotaPoller } from './src/quota-limits.mjs';
 import { registerBuiltinRenderers } from './src/renderer-registration.mjs';
 import { createWidgetSuppression } from './src/widget-suppression.mjs';
 
@@ -32,7 +33,8 @@ const eligible = ctx => ctx?.hasUI === true && ctx.mode === 'tui' &&
 export default function tuiModes(pi, options = {}) {
   if (pi.sessionKind === 'worker') return;
   const { env = process.env, platform = process.platform, readConfig = loadConfig,
-    createDataSource: makeSource = createDataSource, createSurface = createModeSurface } = options;
+    createDataSource: makeSource = createDataSource, createSurface = createModeSurface,
+    createQuotaPoller: makeQuotaPoller = createQuotaPoller } = options;
   const prompts = new EventEmitter();
   const shortcuts = new Set();
   let owner, lifecycle, generation = 0;
@@ -143,6 +145,13 @@ export default function tuiModes(pi, options = {}) {
         adoptedSuppression = true;
         session.surface = surface;
         scope.addWidget(() => surface.dispose());
+        const quotaPoller = makeQuotaPoller({
+          agentDir, env,
+          onUpdate: next => { if (current()) surface.updateQuota?.(next); },
+        });
+        session.quotaPoller = quotaPoller;
+        scope.addListener(() => quotaPoller.dispose());
+        quotaPoller.start();
         const toolRenderers = registerBuiltinRenderers({
           pi, cwd, env, platform,
           builtinToolRenderers: config.builtinToolRenderers ?? 'off',
@@ -204,8 +213,11 @@ export default function tuiModes(pi, options = {}) {
     }
   }
 
-  async function refresh(_event, ctx) {
-    if (owner && eligible(ctx) && ctx.sessionManager.getSessionId() === owner.sessionId) await owner.source.refresh();
+  async function refresh(event, ctx) {
+    if (owner && eligible(ctx) && ctx.sessionManager.getSessionId() === owner.sessionId) {
+      if (event?.type === 'turn_end') owner.quotaPoller?.refreshIfStale?.();
+      await owner.source.refresh();
+    }
   }
 
   pi.on('session_start', start);

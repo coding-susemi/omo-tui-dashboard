@@ -13,8 +13,8 @@ const fixed = (component, basis) => ({ component, basis, shrink: 0 });
 export function dockSize({ columns, rows }, minColumns = 120) {
   if (columns < Math.max(120, minColumns) || rows < 19) return;
   const width = Math.round(columns * 0.4625);
-  const top = Math.floor((rows - 1) / 2);
-  return { width, left: Math.floor(width / 2), top, bottom: rows - top - 1 };
+  const top = Math.floor(rows / 2);
+  return { width, left: Math.floor(width / 2), top, bottom: rows - top };
 }
 
 // Senpi exposes a stable TUI reference, but replaces the renderer on mode
@@ -63,6 +63,13 @@ export function mountDock({ tui, theme, language, snapshotGetter, minColumns, su
   const size = () => !suppressed() && dockSize(tui.terminal, minColumns);
   const border = text => theme?.fg?.('border', text) ?? text;
   const paneControllers = [];
+  const rail = {
+    invalidate() {},
+    render() {
+      const h = Math.max(0, tui.terminal?.rows ?? 0);
+      return Array.from({ length: h }, () => border('┃'));
+    },
+  };
   const panes = ['todo', 'collab', 'tasks', 'dag'].map((role, index) => {
     const rows = () => index < 2 ? size().top : size().bottom;
     const pane = createDockPane(role, { language, snapshotGetter, rows, border });
@@ -71,19 +78,9 @@ export function mountDock({ tui, theme, language, snapshotGetter, minColumns, su
     // renderer, not this viewport, scrolls the body under its pinned chrome.
     return new ScrollView(pane, { scrollbar: 'hidden', overscroll: 'contain' });
   });
-  const divider = {
-    invalidate() {},
-    render(columns) {
-      const half = Math.floor(columns / 2);
-      return [border('┣' + '━'.repeat(half - 1) + '╋' + '━'.repeat(columns - half - 1))];
-    },
-    handleMouse(event) {
-      if (event.type === 'wheel') return { handled: true, render: false };
-    },
-  };
   function grid({ width, left, top, bottom }) {
     const pair = i => new HStack([fixed(panes[i], left), fixed(panes[i + 1], width - left)]);
-    return new FullHeight([fixed(pair(0), top), fixed(divider, 1), fixed(pair(2), bottom)]);
+    return new FullHeight([fixed(pair(0), top), fixed(pair(2), bottom)]);
   }
 
   let lastVisible;
@@ -106,12 +103,12 @@ export function mountDock({ tui, theme, language, snapshotGetter, minColumns, su
           this.height = tui.terminal.rows;
           this.grid = grid(dimensions);
         }
-        entries.push(fixed(this.grid, dimensions.width));
+        entries.push(fixed(rail, 1), fixed(this.grid, dimensions.width));
       }
       return { ...super[layout](), entries };
     }
   }
-  const root = new Split([chat, ...panes]);
+  const root = new Split([chat, rail, ...panes]);
   const attached = () => mounted(tui) === root;
   const visible = () => attached() && Boolean(size());
   function resetFollow() {
