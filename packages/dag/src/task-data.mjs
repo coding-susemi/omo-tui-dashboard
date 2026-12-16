@@ -24,6 +24,7 @@ const metricQuality = {
 // Native TaskRunStats and task-rpc-codec.liveProgressSnapshot only. Do not
 // spread either payload: it may contain unrelated or private fields.
 function metrics(stats, live, reportedAt, restoredSource) {
+  if (!stats && !live) return undefined;
   const result = {};
   const sources = new Set();
   for (const key of [...metricCounts, ...metricNumbers]) {
@@ -50,6 +51,8 @@ function metrics(stats, live, reportedAt, restoredSource) {
 // never retain spawn_spec, full output, final responses, or transcripts.
 export function normalizeTask(raw) {
   if (!raw || !taskId(raw.task_id)) return null;
+  const createdAt = iso(raw.created_at);
+  const reportedAt = iso(raw.updated_at);
   const live = raw.live_progress;
   const stats = raw.run_stats;
   const tool = text(live?.current_tool, 128);
@@ -62,12 +65,12 @@ export function normalizeTask(raw) {
       text(raw.resolved_model?.display, 256) ?? text(raw.model, 256),
     reasoningEffort: text(raw.resolved_model?.reasoning_effort ?? raw.requested_model?.reasoning_effort ??
       raw.effective_model?.reasoning_effort, 64),
-    status: text(raw.status, 64), createdAt: iso(raw.created_at),
-    startedAt: iso(live?.started_at) ?? iso(raw.created_at),
-    completedAt: iso(raw.terminal_at) ?? (terminal.has(raw.status) ? iso(raw.updated_at) : undefined),
+    status: text(raw.status, 64), createdAt,
+    startedAt: iso(live?.started_at) ?? createdAt,
+    completedAt: iso(raw.terminal_at) ?? (terminal.has(raw.status) ? reportedAt : undefined),
     progress: terminal.has(raw.status) ? undefined : text(progress, 512) ?? text(live?.activity, 512),
     turns: count(live?.turns) ?? count(stats?.turns), toolCalls: count(live?.tool_calls) ?? count(stats?.tool_calls),
-    reportedAt: iso(raw.updated_at), metrics: metrics(stats, live, raw.updated_at) };
+    reportedAt, metrics: metrics(stats, live, raw.updated_at) };
   return Object.fromEntries(Object.entries(values).filter(([, value]) => value !== undefined));
 }
 
@@ -103,12 +106,11 @@ export class TaskData {
     }
   }
 
-  merge(raw, parentSessionId = raw.parent_session_id) {
-    const task = normalizeTask(raw);
+  merge(raw, parentSessionId = raw.parent_session_id, task = normalizeTask(raw)) {
     if (!task || typeof parentSessionId !== 'string') return;
     const previous = this.entries.get(task.id);
     if (previous?.parentSessionId && previous.parentSessionId !== parentSessionId) return;
-    const updatedAt = iso(raw.updated_at);
+    const updatedAt = task.reportedAt;
     if (previous?.updatedAt && updatedAt && updatedAt < previous.updatedAt) return;
     const merged = { ...previous?.task, ...task };
     if (terminal.has(merged.status)) {
@@ -165,7 +167,7 @@ export class TaskData {
     if (diskSignature === this.disk.get(file)) { this.statSignatures.set(file, signature); return; }
     this.disk.set(file, diskSignature);
     this.statSignatures.set(file, signature);
-    this.merge(raw);
+    this.merge(raw, parentSessionId, task);
   }
 
   childSessions() {
@@ -232,6 +234,7 @@ export class TaskData {
     }
     // A task owns a child session, not a DAG successor. Traverse only those explicit links.
     for (const [parentId] of selected) {
+      if (selected.size === this.entries.size) break;
       const parent = this.entries.get(parentId);
       for (const [id, entry] of this.entries) {
         if (selected.has(id)) continue;
