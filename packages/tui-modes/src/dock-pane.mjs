@@ -17,24 +17,26 @@ function fitPreservingAnsi(line, maxWidth) {
   return truncateToWidth(line, maxWidth);
 }
 
-function boxCardLines(rawLines, { columns, rows, border }) {
-  if (columns < 8 || rows < 3) {
+function boxCardLines(rawLines, { columns, rows, border, leftRail = false }) {
+  const prefix = leftRail ? border('┃') + ' ' : ' ';
+  const prefixCols = leftRail ? 2 : 1;
+  if (columns < 8 + prefixCols || rows < 3) {
     const edge = border('│');
     return rawLines.slice(0, rows).map(line => edge + fitPreservingAnsi(line, Math.max(0, columns - 1)));
   }
 
-  const boxWidth = columns - 1;
+  const boxWidth = columns - prefixCols;
   const innerWidth = boxWidth - 4;
   const side = border('│');
-  const topBorder = ' ' + border('┌' + '─'.repeat(boxWidth - 2) + '┐');
-  const innerRule = ' ' + border('├' + '─'.repeat(boxWidth - 2) + '┤');
-  const bottomBorder = ' ' + border('└' + '─'.repeat(boxWidth - 2) + '┘');
+  const topBorder = prefix + border('┌' + '─'.repeat(boxWidth - 2) + '┐');
+  const innerRule = prefix + border('├' + '─'.repeat(boxWidth - 2) + '┤');
+  const bottomBorder = prefix + border('└' + '─'.repeat(boxWidth - 2) + '┘');
 
   const padRow = content => {
     const cleanLead = stripLeadingInset(content);
     const clipped = fitPreservingAnsi(cleanLead, innerWidth);
     const padRight = Math.max(0, innerWidth - visibleWidth(clipped));
-    return ` ${side} ${clipped}${' '.repeat(padRight)} ${side}`;
+    return `${prefix}${side} ${clipped}${' '.repeat(padRight)} ${side}`;
   };
 
   const innerRows = Math.max(1, rows - 2);
@@ -157,7 +159,8 @@ export function createDockPane(role, context) {
       const tick = paneNeedsTick(role, snapshot) ? Math.floor(Date.now() / tickMs) : 0;
       if (cache?.snapshot === snapshot && cache?.columns === columns && cache?.rows === rows &&
           cache?.tick === tick) return cache.lines;
-      const boxWidth = Math.max(8, columns - 1);
+      const prefixCols = context.leftRail ? 2 : 1;
+      const boxWidth = Math.max(8, columns - prefixCols);
       const innerWidth = Math.max(1, boxWidth - 4);
       const renderCols = Math.max(8, innerWidth + 1);
       const renderRows = Math.max(3, rows - 2);
@@ -172,7 +175,7 @@ export function createDockPane(role, context) {
         origin = Math.min(origin, frame.limit);
         manual = position;
       }
-      const lines = boxCardLines(frame.lines, { columns, rows, border: context.border });
+      const lines = boxCardLines(frame.lines, { columns, rows, border: context.border, leftRail: context.leftRail });
       cache = { columns, rows, snapshot, tick, lines };
       return lines;
     },

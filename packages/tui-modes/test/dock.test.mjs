@@ -173,6 +173,7 @@ test('dock focus-out on chat mouse press, chat wheel, or keyboard input resets F
   const gridRows = splitEntries[1].component[layoutSym]().entries;
   const todoScroll = gridRows[0].component[layoutSym]().entries[0].component;
   const todoPane = todoScroll.component;
+  assert.match(plain(todoPane.render(37)[0]), /^┃ ┌─+┐$/);
 
   assert.match(plain(todoPane.render(37).join('\n')), /Follow ON/);
   todoPane.handleMouse({ type: 'wheel', wheelDelta: -1 });
