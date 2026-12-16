@@ -13,9 +13,13 @@ const entry = content => ({ type: 'custom', customType: 'senpi.todo-state', data
 class InteractiveMode {
   createExtensionUIContext() {
     return {
-      setWidget: (key, factory) => {
-        if (factory) this.extensionWidgetsAbove.set(key, factory(this.ui));
-        else this.extensionWidgetsAbove.delete(key);
+      setWidget: (key, factory, options) => {
+        const map = options?.placement === 'belowEditor' ? this.extensionWidgetsBelow : this.extensionWidgetsAbove;
+        const other = options?.placement === 'belowEditor' ? this.extensionWidgetsAbove : this.extensionWidgetsBelow;
+        other.delete(key);
+        if (factory === undefined) map.delete(key);
+        else if (Array.isArray(factory)) map.set(key, { render: () => factory, invalidate() {} });
+        else map.set(key, factory(this.ui));
       },
       setStatus: (key, text) => text === undefined ? this.status.delete(key) : this.status.set(key, text),
       notify: this.showExtensionNotify,
@@ -282,4 +286,84 @@ test('/tui-mode theme and renderer invalidate+requestRender without setTheme and
   const cur = await f.command('current');
   assert.equal(cur.theme, 'oled');
   assert.equal(cur.renderer, 'compact');
+});
+
+test('dock visible suppresses duplicate left widgets (todo-sidebar, omo-task, omo-dag) and restores on undock or <120 cols', async t => {
+  const layoutSym = Symbol.for('@earendil-works/pi-tui/layout-node');
+  class VStack {
+    constructor(entries = []) { this.entries = entries; }
+    render() { return []; }
+    [layoutSym]() { return { type: 'vstack', entries: this.entries }; }
+  }
+  class ScrollView {
+    constructor(component, options = {}) { this.component = component; this.options = options; }
+    render(w) { return this.component.render(w); }
+    dispose() {}
+    [layoutSym]() { return { type: 'scroll', component: this.component, state: { primary: Boolean(this.options.primary) } }; }
+  }
+  class TodoWidgetComponent {
+    constructor(lines) { this.lines = lines; this.model = {}; this.completionKeys = new Set(); }
+    updateDisplay() {}
+    invalidate() {}
+    render() { return this.lines; }
+  }
+
+  const f = await fixture(t);
+  const preTodo = new TodoWidgetComponent(['[•] Pre-existing Todo']);
+  const transcript = new ScrollView({ render: () => ['chat'] }, { primary: true });
+  const original = new VStack([
+    { component: transcript, basis: 0, grow: 1 },
+    { component: preTodo, basis: 1, shrink: 0 },
+  ]);
+  let root = original;
+  Object.assign(f.screen.ui, {
+    mode: 'fullscreen',
+    terminal: { columns: 160, rows: 44 },
+    getMountedRoots: () => [root],
+    setLayoutRoot: next => { root = next; },
+  });
+
+  // Pre-existing TodoWidgetComponent renders before start.
+  assert.deepEqual(preTodo.render(80), ['[•] Pre-existing Todo']);
+  await f.start();
+  f.ctx.ui.setWidget('omo-task', ['worker running'], { placement: 'belowEditor' });
+  f.ctx.ui.setWidget('omo-dag', ['dag running'], { placement: 'belowEditor' });
+  f.ctx.ui.setWidget('other-widget', ['keep me'], { placement: 'aboveEditor' });
+  assert.equal(f.host.surface.extensionWidgetsBelow.has('omo-task'), true);
+  assert.equal(f.host.surface.extensionWidgetsBelow.has('omo-dag'), true);
+  assert.equal(f.host.surface.extensionWidgetsAbove.has('other-widget'), true);
+
+  // Turning dock ON hides pre-mounted todo-sidebar and suppresses omo-task / omo-dag.
+  await f.command('panel on');
+  assert.deepEqual(preTodo.render(80), []);
+  assert.equal(f.host.surface.extensionWidgetsBelow.has('omo-task'), false);
+  assert.equal(f.host.surface.extensionWidgetsBelow.has('omo-dag'), false);
+  assert.equal(f.host.surface.extensionWidgetsAbove.has('other-widget'), true);
+
+  // Updates arriving while docked are captured without appearing on the left.
+  f.ctx.ui.setWidget('todo-sidebar', () => ({ render: () => ['[•] Updated Todo'], invalidate() {} }));
+  f.ctx.ui.setWidget('omo-task', ['worker updated'], { placement: 'belowEditor' });
+  assert.equal(f.host.surface.extensionWidgetsAbove.has('todo-sidebar'), false);
+  assert.equal(f.host.surface.extensionWidgetsBelow.has('omo-task'), false);
+
+  // Shrinking below 120 columns triggers Split[layout] and immediately restores latest widgets.
+  f.screen.ui.terminal.columns = 119;
+  root[layoutSym]();
+  assert.equal(f.host.surface.extensionWidgetsAbove.has('todo-sidebar'), true);
+  assert.deepEqual(f.host.surface.extensionWidgetsAbove.get('todo-sidebar').render(80), ['[•] Updated Todo']);
+  assert.equal(f.host.surface.extensionWidgetsBelow.has('omo-task'), true);
+  assert.equal(f.host.surface.extensionWidgetsBelow.has('omo-dag'), true);
+
+  // Expanding back to >=120 columns hides them again.
+  f.screen.ui.terminal.columns = 160;
+  root[layoutSym]();
+  assert.equal(f.host.surface.extensionWidgetsAbove.has('todo-sidebar'), false);
+  assert.equal(f.host.surface.extensionWidgetsBelow.has('omo-task'), false);
+  assert.equal(f.host.surface.extensionWidgetsBelow.has('omo-dag'), false);
+
+  // Turning dock OFF restores all three widgets.
+  await f.command('panel off');
+  assert.equal(f.host.surface.extensionWidgetsAbove.has('todo-sidebar'), true);
+  assert.equal(f.host.surface.extensionWidgetsBelow.has('omo-task'), true);
+  assert.equal(f.host.surface.extensionWidgetsBelow.has('omo-dag'), true);
 });

@@ -40,14 +40,46 @@ export function sessionRuns(payload, sessionId, language = 'en') {
 }
 
 export function layers(run, language = 'en') {
-  const remaining = new Set(run.nodes.map(n => n.id));
-  const done = new Set();
-  const rows = [];
-  while (remaining.size) {
-    const row = run.nodes.filter(n => remaining.has(n.id) && run.edges.every(e => e.to !== n.id || done.has(e.from)));
-    if (!row.length) throw new Error(t(language, 'cycle'));
-    rows.push(row);
-    for (const node of row) { remaining.delete(node.id); done.add(node.id); }
+  const nodes = run.nodes;
+  const total = nodes.length;
+  if (total === 0) return [];
+  const indexById = new Map();
+  for (let i = 0; i < total; i++) indexById.set(nodes[i].id, i);
+  const inDegree = new Int32Array(total);
+  const dependents = Array.from({ length: total }, () => []);
+  const seenEdge = new Set();
+  for (const edge of run.edges) {
+    const toIdx = indexById.get(edge.to);
+    if (toIdx === undefined) continue;
+    const fromIdx = indexById.get(edge.from);
+    if (fromIdx === undefined || fromIdx === toIdx) {
+      inDegree[toIdx] += 1;
+      continue;
+    }
+    const key = `${fromIdx}\u0000${toIdx}`;
+    if (seenEdge.has(key)) continue;
+    seenEdge.add(key);
+    inDegree[toIdx] += 1;
+    dependents[fromIdx].push(toIdx);
   }
+  let current = [];
+  for (let i = 0; i < total; i++) {
+    if (inDegree[i] === 0) current.push(i);
+  }
+  const rows = [];
+  let processed = 0;
+  while (current.length > 0) {
+    current.sort((a, b) => a - b);
+    rows.push(current.map(i => nodes[i]));
+    processed += current.length;
+    const next = [];
+    for (const u of current) {
+      for (const v of dependents[u]) {
+        if (--inDegree[v] === 0) next.push(v);
+      }
+    }
+    current = next;
+  }
+  if (processed < total) throw new Error(t(language, 'cycle'));
   return rows;
 }

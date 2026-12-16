@@ -13,6 +13,7 @@ import { createSessionMods } from './src/session-mods.mjs';
 import { createDataSource } from './src/sources.mjs';
 import { createModeSurface } from './src/mode-surface.mjs';
 import { registerBuiltinRenderers } from './src/renderer-registration.mjs';
+import { createWidgetSuppression } from './src/widget-suppression.mjs';
 
 async function locale(warn) {
   try {
@@ -106,6 +107,8 @@ export default function tuiModes(pi, options = {}) {
     };
     await retiring;
     if (!current()) return;
+    const widgetSuppression = createWidgetSuppression({ ctx });
+    let adoptedSuppression = false;
     const agentDir = options.agentDir ?? ctx.agentDir ?? (env.SENPI_CODING_AGENT_DIR ||
       env.OMO_CODING_AGENT_DIR || env.PI_CODING_AGENT_DIR || join(homedir(), '.omo', 'agent'));
     const cwd = ctx.cwd ?? pi.cwd ?? process.cwd();
@@ -136,7 +139,8 @@ export default function tuiModes(pi, options = {}) {
         session.source = source;
         scope.addListener(() => source.dispose());
         const surface = createSurface({ ctx, pi: { events: pi.events, on: prompts.on.bind(prompts),
-          off: prompts.off.bind(prompts) }, config, language, saved, registry, host, notify, scope });
+          off: prompts.off.bind(prompts) }, config, language, saved, registry, host, notify, scope, widgetSuppression });
+        adoptedSuppression = true;
         session.surface = surface;
         scope.addWidget(() => surface.dispose());
         const toolRenderers = registerBuiltinRenderers({
@@ -193,6 +197,7 @@ export default function tuiModes(pi, options = {}) {
       owner = session;
       catalog.publish();
     } finally {
+      if (!adoptedSuppression) widgetSuppression.dispose();
       clearTimeout(deadline);
       if (lifecycle?.live === live) lifecycle.timer = undefined;
       signal.removeEventListener('abort', cancelled.resolve);

@@ -28,7 +28,7 @@ function boxedRows(snapshot, columns, { theme, language, shortcut }) {
   ];
 }
 
-export function createSidePanel({ pi, tui, theme, config = DEFAULT_CONFIG, snapshotGetter, language }) {
+export function createSidePanel({ pi, tui, theme, config = DEFAULT_CONFIG, snapshotGetter, language, onDockVisibilityChange }) {
   const minColumns = config.panel?.minColumns ?? DEFAULT_CONFIG.panel.minColumns;
   const shortcut = clean(config.keybindings?.panel ?? DEFAULT_CONFIG.keybindings.panel).trim();
   const resources = new DisposableStack();
@@ -63,15 +63,20 @@ export function createSidePanel({ pi, tui, theme, config = DEFAULT_CONFIG, snaps
     clock = undefined;
     dock?.dispose();
     dock = undefined;
+    onDockVisibilityChange?.(false);
   }
 
   function reconcileDock() {
     if (!enabled || dock?.attached() || !supportsDock(tui)) return false;
-    const next = mountDock({ tui, theme, language, snapshotGetter, minColumns, suppressed });
+    const next = mountDock({
+      tui, theme, language, snapshotGetter, minColumns, suppressed,
+      onVisibilityChange: nextVisible => onDockVisibilityChange?.(nextVisible),
+    });
     if (!next) return false;
     dock?.dispose();
     dock = next;
     handle?.setHidden(true);
+    onDockVisibilityChange?.(dock.visible());
     if (clock) return true;
     // The source publishes only on data changes. Advance active worker/DAG
     // spinners at 125 ms (8 FPS, matching standalone viewer) while keeping host
@@ -126,7 +131,10 @@ export function createSidePanel({ pi, tui, theme, config = DEFAULT_CONFIG, snaps
       if (resources.disposed) return;
       const before = suppressed();
       apply(event);
-      if (enabled && before !== suppressed()) tui.requestRender();
+      const after = suppressed();
+      if (after) dock?.resetFollow?.();
+      if (before !== after) onDockVisibilityChange?.(dock?.visible() ?? false);
+      if (enabled && before !== after) tui.requestRender();
     };
   }
 
@@ -160,6 +168,7 @@ export function createSidePanel({ pi, tui, theme, config = DEFAULT_CONFIG, snaps
     blockedIds.clear();
     blockingQuestionIds.clear();
     asyncQuestionIds.clear();
+    dock?.resetFollow?.();
     component.invalidate();
   }
 

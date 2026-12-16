@@ -6,6 +6,7 @@ import { TOOL_RENDER_PRESETS } from './renderers.mjs';
 import { createSummarySurface } from './summary.mjs';
 import { truncateToWidth } from './terminal-width.mjs';
 import { createDynamicLocalTheme, isKnownThemePreset, resolveLayoutPreset, resolveThemePreset } from './theme-presets.mjs';
+import { createWidgetSuppression } from './widget-suppression.mjs';
 
 const RENDERER_PRESET_SET = new Set(['off', ...TOOL_RENDER_PRESETS]);
 
@@ -18,8 +19,9 @@ function slotLines(entry, snapshot, options) {
     .map(line => truncateToWidth(sanitizeText(line), options.columns));
 }
 
-export function createModeSurface({ ctx, pi, config, language, saved, registry, notify }) {
+export function createModeSurface({ ctx, pi, config, language, saved, registry, notify, widgetSuppression }) {
   const resources = new DisposableStack();
+  const suppression = widgetSuppression ?? createWidgetSuppression({ ctx });
   const preset = PRESET_NAMES.includes(saved?.preset) ? saved.preset : config.preset;
   let overrides = typeof saved?.panelEnabled === 'boolean' ? { panel: { enabled: saved.panelEnabled } } : {};
   let resolved = registry.resolve({ config: { ...config, preset }, overrides });
@@ -33,6 +35,7 @@ export function createModeSurface({ ctx, pi, config, language, saved, registry, 
       : 'standard');
   let snapshot, tui, panel, modalOpen = false, revision = 0;
   let layers = new DisposableStack();
+  suppression.setIsDocked(() => Boolean(panel?.docked));
   const snapshotGetter = () => snapshot;
   const localTheme = createDynamicLocalTheme({
     getBaseTheme: () => ctx.ui?.theme,
@@ -55,8 +58,12 @@ export function createModeSurface({ ctx, pi, config, language, saved, registry, 
     if (tui === host || resources.disposed) return;
     panel?.dispose();
     tui = host;
-    panel = createSidePanel({ pi, tui, config: resolved.config, theme: localTheme, snapshotGetter, language });
+    panel = createSidePanel({
+      pi, tui, config: resolved.config, theme: localTheme, snapshotGetter, language,
+      onDockVisibilityChange: () => suppression.sync(tui),
+    });
     panel.setModalOpen(modalOpen);
+    suppression.sync(tui);
   }
 
   function invalidateTui(activeCtx) {
@@ -162,6 +169,7 @@ export function createModeSurface({ ctx, pi, config, language, saved, registry, 
   let summary;
   try {
     resources.defer(() => panel?.dispose());
+    resources.defer(() => suppression.dispose());
     resources.defer(() => overlay.dispose());
     resources.defer(() => layers.dispose());
     for (const warning of resolved.warnings) notify(warning);
@@ -176,6 +184,7 @@ export function createModeSurface({ ctx, pi, config, language, saved, registry, 
     update, resolve, toggleOverlay, setThemePreset, setRendererPreset, getModRenderer,
     dispose: () => resources.dispose(),
     get config() { return resolved.config; },
+    get docked() { return Boolean(panel?.docked); },
     get useDock() { return resolved.preset !== 'overlay' && panel?.supportsDock; },
     get themePreset() { return themePreset; },
     get rendererPreset() { return rendererPreset; },

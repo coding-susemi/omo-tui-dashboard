@@ -83,6 +83,15 @@ export function createDockPane(role, context) {
   let manual, position = 0, origin = 0, direction, cache;
   return {
     invalidate() { cache = undefined; },
+    resetFollow() {
+      if (manual === undefined) return false;
+      manual = undefined;
+      position = 0;
+      origin = 0;
+      direction = undefined;
+      cache = undefined;
+      return true;
+    },
     handleMouse(event) {
       if (event.type !== 'wheel') return;
       const delta = role === 'collab' ? -event.wheelDelta : event.wheelDelta;

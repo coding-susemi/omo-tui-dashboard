@@ -198,6 +198,47 @@ test('a failed initial overlay mount leaves neither bus subscribed', () => {
   assert.deepEqual([...pi.eventNames(), ...pi.events.eventNames()], []);
 });
 
+test('suppressing the dock resets manual scrolling on all dock panes', t => {
+  const layoutSym = Symbol.for('@earendil-works/pi-tui/layout-node');
+  class VStack {
+    constructor(entries = []) { this.entries = entries; }
+    render() { return []; }
+    handleMouse() {}
+    [layoutSym]() { return { type: 'vstack', entries: this.entries }; }
+  }
+  class ScrollView {
+    constructor(component, options = {}) { this.component = component; this.options = options; }
+    render(w) { return this.component.render(w); }
+    dispose() {}
+    [layoutSym]() { return { type: 'scroll', component: this.component, state: { primary: Boolean(this.options.primary) } }; }
+  }
+  const transcript = new ScrollView({ render: () => ['chat'] }, { primary: true });
+  const original = new VStack([{ component: transcript, basis: 0, grow: 1 }]);
+  let root = original;
+  const pi = Object.assign(new EventEmitter(), { events: new EventEmitter() });
+  const tui = {
+    mode: 'fullscreen',
+    terminal: { columns: 160, rows: 44 },
+    getMountedRoots: () => [root],
+    setLayoutRoot: next => { root = next; },
+    requestRender() {},
+  };
+  const data = { collab: { status: { state: 'connected' }, events: Array.from({ length: 20 }, (_, i) => ({
+    kind: 'notify', from: 'a', to: 'b', summary: `msg ${i}`, ok: true, ts: '2026-12-15T00:00:00Z',
+  })) } };
+  const panel = createSidePanel({ pi, tui, config: side, snapshotGetter: () => data, language: 'en' });
+  t.after(() => panel.dispose());
+
+  const gridRows = root[layoutSym]().entries[1].component[layoutSym]().entries;
+  const collabPane = gridRows[0].component[layoutSym]().entries[1].component.component;
+  collabPane.handleMouse({ type: 'wheel', wheelDelta: -2 });
+  assert.match(stripVTControlCharacters(collabPane.render(37).join('\n')), /Follow OFF/);
+
+  panel.setModalOpen(true);
+  panel.setModalOpen(false);
+  assert.match(stripVTControlCharacters(collabPane.render(37).join('\n')), /Follow ON/);
+});
+
 test('dock 125ms spinner timer skips requestRender when all panes are idle and renders at 8 FPS when active', t => {
   t.mock.timers.enable({ apis: ['setInterval', 'Date'] });
   const layoutSym = Symbol.for('@earendil-works/pi-tui/layout-node');
@@ -234,4 +275,41 @@ test('dock 125ms spinner timer skips requestRender when all panes are idle and r
   snapshot = { sessionId: 's1', workers: { tasks: [{ id: 'w1', status: 'running' }] }, dag: { runs: [] }, collab: { events: [] } };
   t.mock.timers.tick(2000);
   assert.equal(paints, idleBefore + 16);
+});
+
+test('createWidgetSuppression skips non-writable ui.setWidget without throwing', async () => {
+  const { createWidgetSuppression } = await import('../src/widget-suppression.mjs');
+  const base = { setWidget() {} };
+  const ui = Object.create(base, { setWidget: { value() {} } });
+  let docked = false;
+  const suppression = createWidgetSuppression({ ctx: { ui }, isDocked: () => docked });
+  assert.doesNotThrow(() => suppression.sync());
+  docked = true;
+  assert.doesNotThrow(() => suppression.sync());
+  assert.doesNotThrow(() => suppression.dispose());
+});
+
+test('createWidgetSuppression suppresses and restores JobWidgetAreaComponent and job-widgets key', async () => {
+  const { createWidgetSuppression } = await import('../src/widget-suppression.mjs');
+  class JobWidgetAreaComponent {
+    render() { return ['▶ exec5']; }
+  }
+  const jobComp = new JobWidgetAreaComponent();
+  const root = { children: [jobComp] };
+  const calls = [];
+  const ui = { setWidget(k, c) { calls.push([k, c]); } };
+  let docked = false;
+  const suppression = createWidgetSuppression({ ctx: { ui }, isDocked: () => docked });
+  const tui = { getMountedRoots: () => [root] };
+  assert.deepEqual(jobComp.render(80), ['▶ exec5']);
+  docked = true;
+  suppression.sync(tui);
+  assert.deepEqual(jobComp.render(80), []);
+  assert.ok(suppression.suppressedKeys.includes('job-widgets'));
+  ui.setWidget('job-widgets', ['line']);
+  assert.equal(calls.at(-1)[1], undefined);
+  docked = false;
+  suppression.sync(tui);
+  assert.deepEqual(calls.at(-1), ['job-widgets', ['line']]);
+  suppression.dispose();
 });

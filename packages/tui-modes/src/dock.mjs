@@ -41,7 +41,7 @@ export function supportsDock(tui) {
   return Boolean(root?.[owned] || transcriptOf(root));
 }
 
-export function mountDock({ tui, theme, language, snapshotGetter, minColumns, suppressed }) {
+export function mountDock({ tui, theme, language, snapshotGetter, minColumns, suppressed, onVisibilityChange }) {
   const original = mounted(tui);
   const transcript = transcriptOf(original);
   if (!transcript) return;
@@ -62,9 +62,11 @@ export function mountDock({ tui, theme, language, snapshotGetter, minColumns, su
   const chat = new FullHeight([{ component: original, basis: 0, grow: 1 }]);
   const size = () => !suppressed() && dockSize(tui.terminal, minColumns);
   const border = text => theme?.fg?.('border', text) ?? text;
+  const paneControllers = [];
   const panes = ['todo', 'collab', 'tasks', 'dag'].map((role, index) => {
     const rows = () => index < 2 ? size().top : size().bottom;
     const pane = createDockPane(role, { language, snapshotGetter, rows, border });
+    paneControllers.push(pane);
     // A distinct viewport anchors a drag to its source pane. The inner
     // renderer, not this viewport, scrolls the body under its pinned chrome.
     return new ScrollView(pane, { scrollbar: 'hidden', overscroll: 'contain' });
@@ -84,6 +86,7 @@ export function mountDock({ tui, theme, language, snapshotGetter, minColumns, su
     return new FullHeight([fixed(pair(0), top), fixed(divider, 1), fixed(pair(2), bottom)]);
   }
 
+  let lastVisible;
   // Allocation happens before layout on each frame, including resizes with
   // no new snapshot. Do not replace the root during a render or take focus.
   class Split extends HStack {
@@ -91,6 +94,11 @@ export function mountDock({ tui, theme, language, snapshotGetter, minColumns, su
     render(width) { return original.render(width); }
     [layout]() {
       const dimensions = size();
+      const nextVisible = Boolean(dimensions);
+      if (nextVisible !== lastVisible) {
+        lastVisible = nextVisible;
+        onVisibilityChange?.(nextVisible);
+      }
       const entries = [{ component: chat, basis: 0, grow: 1 }];
       if (dimensions) {
         if (this.width !== dimensions.width || this.height !== tui.terminal.rows) {
@@ -105,12 +113,34 @@ export function mountDock({ tui, theme, language, snapshotGetter, minColumns, su
   }
   const root = new Split([chat, ...panes]);
   const attached = () => mounted(tui) === root;
+  const visible = () => attached() && Boolean(size());
+  function resetFollow() {
+    let changed = false;
+    for (const pane of paneControllers) {
+      if (pane.resetFollow()) changed = true;
+    }
+    if (changed) tui.requestRender?.();
+    return changed;
+  }
+  chat.handleMouse = event => {
+    if (visible() && (event?.type === 'press' || event?.type === 'wheel')) resetFollow();
+  };
+  const removeInputListener = typeof tui.addInputListener === 'function'
+    ? tui.addInputListener(data => {
+      if (!visible() || typeof data !== 'string' || data.length === 0) return;
+      if (data === '\x1b[I' || data === '\x1b[O' || data.startsWith('\x1b[<')) return;
+      resetFollow();
+    })
+    : undefined;
   tui.setLayoutRoot(root);
+  lastVisible = visible();
   return {
     attached,
-    visible: () => attached() && Boolean(size()),
+    visible,
+    resetFollow,
     invalidate() { for (const pane of panes) pane.invalidate(); },
     dispose() {
+      removeInputListener?.();
       if (attached()) tui.setLayoutRoot(original);
       // Never dispose the borrowed chat, its editor, or its transcript.
       for (const pane of panes) pane.dispose();
