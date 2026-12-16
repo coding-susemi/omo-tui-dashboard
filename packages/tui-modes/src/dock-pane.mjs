@@ -1,7 +1,52 @@
+import { stripVTControlCharacters } from 'node:util';
 import { renderFrame as todoFrame } from '../../todo/src/render.mjs';
 import { renderFrame as collabFrame } from '../../coordination/src/render.mjs';
 import { renderFrame as workFrame } from '../../dag/src/render.mjs';
 import { truncateToWidth, visibleWidth } from './terminal-width.mjs';
+
+const RULE_ONLY = /^[─━\s]+$/u;
+
+function stripLeadingInset(line) {
+  if (typeof line !== 'string') return '';
+  return line.startsWith(' ') ? line.slice(1) : line;
+}
+
+function fitPreservingAnsi(line, maxWidth) {
+  if (maxWidth <= 0) return '';
+  if (visibleWidth(line) <= maxWidth) return line;
+  return truncateToWidth(line, maxWidth);
+}
+
+function boxCardLines(rawLines, { columns, rows, border }) {
+  if (columns < 8 || rows < 3) {
+    const edge = border('│');
+    return rawLines.slice(0, rows).map(line => edge + fitPreservingAnsi(line, Math.max(0, columns - 1)));
+  }
+
+  const boxWidth = columns - 1;
+  const innerWidth = boxWidth - 4;
+  const side = border('│');
+  const topBorder = ' ' + border('┌' + '─'.repeat(boxWidth - 2) + '┐');
+  const innerRule = ' ' + border('├' + '─'.repeat(boxWidth - 2) + '┤');
+  const bottomBorder = ' ' + border('└' + '─'.repeat(boxWidth - 2) + '┘');
+
+  const padRow = content => {
+    const cleanLead = stripLeadingInset(content);
+    const clipped = fitPreservingAnsi(cleanLead, innerWidth);
+    const padRight = Math.max(0, innerWidth - visibleWidth(clipped));
+    return ` ${side} ${clipped}${' '.repeat(padRight)} ${side}`;
+  };
+
+  const innerRows = Math.max(1, rows - 2);
+  const sliced = rawLines.slice(0, innerRows);
+  while (sliced.length < innerRows) sliced.push('');
+
+  const bodyLines = sliced.map(line => (
+    RULE_ONLY.test(stripVTControlCharacters(line)) ? innerRule : padRow(line)
+  ));
+
+  return [topBorder, ...bodyLines, bottomBorder];
+}
 
 function render(role, snapshot, options) {
   const { follow, scroll } = options;
@@ -103,8 +148,12 @@ export function createDockPane(role, context) {
       const tick = paneNeedsTick(role, snapshot) ? Math.floor(Date.now() / tickMs) : 0;
       if (cache?.snapshot === snapshot && cache?.columns === columns && cache?.rows === rows &&
           cache?.tick === tick) return cache.lines;
+      const boxWidth = Math.max(8, columns - 1);
+      const innerWidth = Math.max(1, boxWidth - 4);
+      const renderCols = Math.max(8, innerWidth + 1);
+      const renderRows = Math.max(3, rows - 2);
       const frame = render(role, snapshot, {
-        columns, rows, fixed: true, dock: true, language: context.language, frame: tick,
+        columns: renderCols, rows: renderRows, fixed: true, dock: true, language: context.language, frame: tick,
         follow: manual === undefined, scroll: manual ?? 0,
       });
       position = frame.position;
@@ -114,11 +163,7 @@ export function createDockPane(role, context) {
         origin = Math.min(origin, frame.limit);
         manual = position;
       }
-      // Each Herdr renderer reserves one column for ConPTY. Put the shared
-      // border there, leaving the original one-cell header/footer inset intact.
-      const edge = context.border('┃');
-      const lines = frame.lines.map(line => edge + (visibleWidth(line) < columns
-        ? line : truncateToWidth(line, columns - 1)));
+      const lines = boxCardLines(frame.lines, { columns, rows, border: context.border });
       cache = { columns, rows, snapshot, tick, lines };
       return lines;
     },

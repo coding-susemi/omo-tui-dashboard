@@ -97,6 +97,11 @@ export function createModeSurface({ ctx, pi, config, language, saved, registry, 
     summary.update(next, revision);
   }
 
+  function updateQuota(nextQuota) {
+    if (resources.disposed) return;
+    summary.updateQuota?.(nextQuota);
+  }
+
   function resolve(next = resolved.preset, patch) {
     if (resources.disposed) return false;
     overrides = { ...overrides, ...patch };
@@ -173,7 +178,7 @@ export function createModeSurface({ ctx, pi, config, language, saved, registry, 
     throw error;
   }
   return {
-    update, resolve, toggleOverlay, setThemePreset, setRendererPreset, getModRenderer,
+    update, updateQuota, resolve, toggleOverlay, setThemePreset, setRendererPreset, getModRenderer,
     dispose: () => resources.dispose(),
     get config() { return resolved.config; },
     get useDock() { return resolved.preset !== 'overlay' && panel?.supportsDock; },

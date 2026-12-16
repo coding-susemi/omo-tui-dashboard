@@ -4,6 +4,7 @@ import { t as todoText } from '../../todo/src/i18n.mjs';
 import { t as collabText } from '../../coordination/src/i18n.mjs';
 import { flowCards } from '../../coordination/src/render.mjs';
 import { DEFAULT_PRESET, PRESETS } from './presets.mjs';
+import { renderQuotaLines } from './quota-limits.mjs';
 
 // Senpi supplies pi-tui to extensions; standalone Node installs have no runtime dependencies.
 const { visibleWidth, truncateToWidth } = await import('@earendil-works/pi-tui').catch(error => {
@@ -143,22 +144,29 @@ export function renderSummaryLines(snapshot, opts = {}) {
   }
 }
 
-export function createSummarySurface({ ctx, config = {}, theme, onTui, language }) {
+export function createSummarySurface({ ctx, config = {}, theme, onTui, language, now = Date.now }) {
   const { ui } = ctx;
-  let snapshot, tui, disposed = false, footerOwned = false, themeRev = 0;
+  let snapshot, quota, tui, disposed = false, footerOwned = false, themeRev = 0;
 
   function component(host, hostTheme, footer = false) {
     let cache;
     return {
       invalidate() { cache = undefined; },
       render(columns) {
-        if (disposed || (!footer && config.docked)) return [];
+        if (disposed) return [];
         const rows = host.terminal?.rows;
         if (cache && cache.columns === columns && cache.rows === rows && cache.snapshot === snapshot &&
-          cache.themeRev === themeRev) return cache.lines;
-        const opts = { columns, rows, language, preset: config.preset, theme: theme ?? hostTheme };
-        const lines = footer ? [renderStatusLine(snapshot, opts)] : renderSummaryLines(snapshot, opts);
-        cache = { columns, rows, snapshot, themeRev, lines };
+          (footer || cache.quota === quota) && cache.themeRev === themeRev) return cache.lines;
+        const opts = { columns, rows, language, preset: config.preset, theme: theme ?? hostTheme, nowMs: now() };
+        let lines;
+        if (footer) {
+          lines = [renderStatusLine(snapshot, opts)];
+        } else {
+          const summaryLines = config.docked ? [] : renderSummaryLines(snapshot, opts);
+          const quotaLines = quota ? renderQuotaLines(quota, opts) : [];
+          lines = [...summaryLines, ...quotaLines];
+        }
+        cache = { columns, rows, snapshot, quota, themeRev, lines };
         return lines;
       },
     };
@@ -171,10 +179,15 @@ export function createSummarySurface({ ctx, config = {}, theme, onTui, language 
     ui.setStatus('tui-modes', renderStatusLine(snapshot, { columns: tui?.terminal?.columns, language }));
     tui?.requestRender();
   }
+  function updateQuota(nextQuota) {
+    if (disposed) return;
+    quota = nextQuota;
+    tui?.requestRender();
+  }
   function dispose() {
     if (disposed) return;
     disposed = true;
-    snapshot = tui = undefined;
+    snapshot = quota = tui = undefined;
     ui.setWidget('tui-modes-summary', undefined);
     ui.setStatus('tui-modes', undefined);
     if (footerOwned) ui.setFooter(undefined);
@@ -197,5 +210,5 @@ export function createSummarySurface({ ctx, config = {}, theme, onTui, language 
     dispose();
     throw error;
   }
-  return { update, dispose };
+  return { update, updateQuota, dispose };
 }

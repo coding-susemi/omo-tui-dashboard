@@ -12,23 +12,28 @@ function panel(role, data, rows = 21) {
     language: 'ko', snapshotGetter: () => data, rows: () => rows, border: text => text,
   });
   return {
-    draw(columns = 37) {
+    draw(columns = 42) {
       const lines = pane.render(columns);
       assert.equal(lines.length, rows);
       for (const line of lines) {
-        assert(visibleWidth(line) <= columns, line);
-        assert.ok(plain(line).startsWith('┃'));
+        assert.equal(visibleWidth(line), columns, line);
       }
-      for (const rule of [lines[1], lines.at(-2)]) assert.equal(plain(rule), '┃' + '─'.repeat(columns - 1));
+      assert.equal(plain(lines[0]), ' ┌' + '─'.repeat(columns - 3) + '┐');
+      assert.equal(plain(lines[2]), ' ├' + '─'.repeat(columns - 3) + '┤');
+      assert.equal(plain(lines.at(-3)), ' ├' + '─'.repeat(columns - 3) + '┤');
+      assert.equal(plain(lines.at(-1)), ' └' + '─'.repeat(columns - 3) + '┘');
+      for (const body of [lines[1], ...lines.slice(3, -3), lines.at(-2)]) {
+        assert.match(plain(body), /^ │ .* │$/);
+      }
       return plain(lines.join('\n'));
     },
     mouse: pane.handleMouse,
   };
 }
 
-test('the responsive split reserves one row between the upper footers and lower headers', () => {
-  assert.deepEqual(dockSize({ columns: 160, rows: 44 }), { width: 74, left: 37, top: 21, bottom: 22 });
-  assert.deepEqual(dockSize({ columns: 120, rows: 19 }), { width: 56, left: 28, top: 9, bottom: 9 });
+test('the responsive split divides top and bottom boxes cleanly with zero wasted divider row', () => {
+  assert.deepEqual(dockSize({ columns: 160, rows: 44 }), { width: 74, left: 37, top: 22, bottom: 22 });
+  assert.deepEqual(dockSize({ columns: 120, rows: 19 }), { width: 56, left: 28, top: 9, bottom: 10 });
   assert.equal(dockSize({ columns: 119, rows: 44 }, 80), undefined);
   assert.equal(dockSize({ columns: 160, rows: 18 }), undefined);
   assert.equal(dockSize({ columns: 160, rows: 44 }, 170), undefined);
@@ -45,8 +50,8 @@ test('folded Todo phases keep original ordinals and leave pending phases readabl
   const text = view.draw();
   assert.match(text, /▸ I\. 재현 1\/1/);
   assert.doesNotMatch(text, /과거 항목/);
-  assert.match(text, /II\. 수정 0\/1.*\n┃\[•\] 입력 검사/);
-  assert.match(text, /III\. 검증 0\/1.*\n┃\[ \] 회귀 확인/);
+  assert.match(text, /II\. 수정 0\/1.*\n │ \[•\] 입력 검사/);
+  assert.match(text, /III\. 검증 0\/1.*\n │ \[ \] 회귀 확인/);
   for (const type of ['press', 'drag', 'release']) assert.equal(view.mouse({ type }), undefined);
   assert.equal(view.mouse({ type: 'wheel', wheelDelta: 1 }).handled, true);
   assert.match(view.draw(), /과거 항목.*\n.*\n.*\n[\s\S]*Follow OFF/);
@@ -80,12 +85,12 @@ test('collaboration makes room for the archive without swallowing a pending requ
     { ...message, kind: 'ask', id: 'recent', phase: 'reply', summary: '최근 답변' },
   ];
   const collab = { events, status: { state: 'connected' }, advisor: { state: 'on', consults: 2, stops: 0 } };
-  const text = panel('collab', { collab }, 15).draw();
+  const text = panel('collab', { collab }, 17).draw();
   assert.match(text, /Collab \[9\/10\]  wait 1/);
   assert.match(text, /▸ 이전 흐름 7건 완료/);
   assert.match(text, /아직 대기/);
-  assert.match(text, /최근 질문.*\n┃ ↳ 최근 답변/);
-  assert.match(text, /Advisor ● on.*\n┃ 2 consults · 0 STOP/);
+  assert.match(text, /최근 질문.*\n │ ↳ 최근 답변/);
+  assert.match(text, /Advisor ● on.*\n │ 2 consults · 0 STOP/);
   assert.doesNotMatch(panel('collab', { collab: { ...collab, advisorScope: 'global' } }).draw(), /2 consults/);
 });
 
@@ -104,8 +109,8 @@ test('Workers folds safe completions only and preserves activity and failures in
   assert.match(text, /Workers \[2\/3\]/);
   assert.match(text, /▸ 기록 \(1\)/);
   assert.doesNotMatch(text, /CLOSED|GRAPH ONLY/);
-  assert.match(text, /\[deep\] model.*\n┃▌4 turns/);
-  assert.match(text, /Subtasks \(1\).*\n┃▌↳ .*CHILD/);
+  assert.match(text, /\[deep\] model.*\n │ ▌4 turns/);
+  assert.match(text, /Subtasks \(1\).*\n │ ▌↳ .*CHILD/);
   assert.match(text, /FAILED/);
 });
 
@@ -120,7 +125,7 @@ test('the active graph wins over a newer completed run; folding keeps both depen
   const runs = [{ id: 'new', name: 'NEW', nodes: [nodes[0]], edges: [], status: 'completed' },
     { id: 'old', name: '작업'.repeat(30), status: 'running', nodes, edges }];
   const view = panel('dag', { sessionId: 'own', dag: { runs } });
-  for (const width of [28, 37, 46]) {
+  for (const width of [37, 42, 50]) {
     const text = view.draw(width);
     assert.match(text, /DAG \[1\/4\].*run 1/);
     assert.doesNotMatch(text, /HIDDEN|NEW/);
