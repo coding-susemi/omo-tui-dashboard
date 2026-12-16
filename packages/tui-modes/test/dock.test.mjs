@@ -3,7 +3,7 @@ import test from 'node:test';
 import { stripVTControlCharacters as plain } from 'node:util';
 import { projectNativeTodo } from '../../todo/src/native-todo.mjs';
 import { workersSections } from '../../dag/src/render.mjs';
-import { createDockPane } from '../src/dock-pane.mjs';
+import { SPINNER_INTERVAL_MS, createDockPane, dockNeedsSpinner, dockNeedsTick, paneNeedsTick } from '../src/dock-pane.mjs';
 import { dockSize } from '../src/dock.mjs';
 import { visibleWidth } from '../src/terminal-width.mjs';
 
@@ -129,4 +129,40 @@ test('the active graph wins over a newer completed run; folding keeps both depen
     assert.match(text, /└ ○ 준비/);
     assert.match(text, /└ ◌ 대기  ← 한글/);
   }
+});
+
+test('idle dock panes reuse cached lines across seconds while active panes advance', t => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  t.mock.timers.setTime(Date.UTC(2026, 11, 16, 0, 0, 0));
+  const idle = {
+    sessionId: 's1',
+    todo: projectNativeTodo([{ type: 'custom', customType: 'senpi.todo-state', data: { todos: [{ content: 'Done', status: 'completed' }] } }]),
+    workers: { tasks: [{ id: 'w1', status: 'completed', startedAt: '2026-12-16T00:00:00Z', completedAt: '2026-12-16T00:00:01Z' }] },
+    dag: { runs: [{ id: 'r1', status: 'completed', nodes: [{ id: 'n1', state: 'completed' }], edges: [] }] },
+    collab: { status: { state: 'connected' }, events: [{ kind: 'notify', from: 'a', to: 'b', summary: 'ok', ok: true, ts: '2026-12-16T00:00:00Z' }] },
+  };
+  assert.equal(dockNeedsTick(idle), false);
+  for (const role of ['todo', 'collab', 'tasks', 'dag']) {
+    assert.equal(paneNeedsTick(role, idle), false);
+    const pane = createDockPane(role, { language: 'en', snapshotGetter: () => idle, rows: () => 18, border: x => x });
+    const first = pane.render(37);
+    t.mock.timers.tick(5000);
+    assert.equal(pane.render(37), first);
+  }
+  const active = {
+    ...idle,
+    workers: { tasks: [{ id: 'w2', status: 'running', startedAt: '2026-12-16T00:00:00Z' }] },
+  };
+  assert.equal(paneNeedsTick('tasks', active), true);
+  assert.equal(paneNeedsTick('todo', active), false);
+  assert.equal(dockNeedsTick(active), true);
+  assert.equal(dockNeedsSpinner(active), true);
+  assert.equal(dockNeedsSpinner(idle), false);
+  const taskPane = createDockPane('tasks', { language: 'en', snapshotGetter: () => active, rows: () => 18, border: x => x });
+  const todoPane = createDockPane('todo', { language: 'en', snapshotGetter: () => active, rows: () => 18, border: x => x });
+  const before = taskPane.render(37);
+  const todoBefore = todoPane.render(37);
+  t.mock.timers.tick(SPINNER_INTERVAL_MS);
+  assert.notEqual(taskPane.render(37), before);
+  assert.equal(todoPane.render(37), todoBefore);
 });

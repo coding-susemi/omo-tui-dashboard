@@ -1,5 +1,6 @@
 import { clean } from '../../dag/src/model.mjs';
 import { DEFAULT_CONFIG } from './config.mjs';
+import { SPINNER_INTERVAL_MS, dockNeedsSpinner, dockNeedsTick } from './dock-pane.mjs';
 import { mountDock, supportsDock } from './dock.mjs';
 import { subscribeBus } from './lifecycle-scope.mjs';
 import { PRESETS } from './presets.mjs';
@@ -65,21 +66,27 @@ export function createSidePanel({ pi, tui, theme, config = DEFAULT_CONFIG, snaps
   }
 
   function reconcileDock() {
-    if (!enabled || dock?.attached() || !supportsDock(tui)) return;
+    if (!enabled || dock?.attached() || !supportsDock(tui)) return false;
     const next = mountDock({ tui, theme, language, snapshotGetter, minColumns, suppressed });
-    if (!next) return;
+    if (!next) return false;
     dock?.dispose();
     dock = next;
     handle?.setHidden(true);
-    if (clock) return;
-    // The source publishes only on data changes. Keep elapsed time moving
-    // without reading the store. A screen switch may rebind the same proxy
-    // to a new renderer without an extension event or a snapshot change.
+    if (clock) return true;
+    // The source publishes only on data changes. Advance active worker/DAG
+    // spinners at 125 ms (8 FPS, matching standalone viewer) while keeping host
+    // reconciliation and collab-only ticks at 1000 ms.
+    let ticks = 0;
     clock = setInterval(() => {
-      reconcileDock();
-      if (dock?.visible()) tui.requestRender();
-    }, 1000);
+      const checkHost = (ticks++ & 7) === 0;
+      const remounted = checkHost ? reconcileDock() : false;
+      const snapshot = dock?.visible() ? snapshotGetter() : undefined;
+      if (remounted || (snapshot && (dockNeedsSpinner(snapshot) || (checkHost && dockNeedsTick(snapshot))))) {
+        tui.requestRender();
+      }
+    }, SPINNER_INTERVAL_MS);
     clock.unref?.();
+    return true;
   }
 
   function toggle(next = !enabled) {

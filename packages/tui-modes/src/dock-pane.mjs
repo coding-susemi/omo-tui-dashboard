@@ -29,6 +29,54 @@ function render(role, snapshot, options) {
   return { lines: frame.text.split('\n'), position: frame.scroll, limit: frame.maxScroll };
 }
 
+function hasPendingCollabAsk(events) {
+  if (!Array.isArray(events) || events.length === 0) return false;
+  const settled = new Set();
+  for (const event of events) {
+    if (event?.kind === 'ask' && event.phase === 'reply' && event.ok !== null) settled.add(event.id);
+  }
+  for (const event of events) {
+    if (event?.kind === 'ask' && event.phase !== 'reply' && event.ok === null && !settled.has(event.id)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function paneNeedsTick(role, snapshot) {
+  if (role === 'todo') return false;
+  if (role === 'collab') return hasPendingCollabAsk(snapshot?.collab?.events);
+  if (!snapshot?.sessionId) return false;
+  if (role === 'tasks') {
+    return Array.isArray(snapshot?.workers?.tasks) &&
+      snapshot.workers.tasks.some(task => task?.status === 'running' && task.completedAt === undefined);
+  }
+  if (role === 'dag') {
+    const runs = snapshot?.dag?.runs;
+    if (!Array.isArray(runs)) return false;
+    const activeRun = runs.find(run => run?.nodes?.some(node => node.state === 'running')) ?? runs[0];
+    if (!activeRun) return false;
+    const tasks = new Map((snapshot?.workers?.tasks ?? []).map(task => [task?.id, task]));
+    return Boolean(activeRun.nodes?.some(node => node.state === 'running' ||
+      (node.taskId && tasks.get(node.taskId)?.status === 'running')));
+  }
+  return false;
+}
+
+export const SPINNER_INTERVAL_MS = 125;
+
+export function paneNeedsSpinner(role, snapshot) {
+  return (role === 'tasks' || role === 'dag') && paneNeedsTick(role, snapshot);
+}
+
+export function dockNeedsSpinner(snapshot) {
+  return paneNeedsSpinner('tasks', snapshot) || paneNeedsSpinner('dag', snapshot);
+}
+
+export function dockNeedsTick(snapshot) {
+  return paneNeedsTick('collab', snapshot) || paneNeedsTick('tasks', snapshot) || paneNeedsTick('dag', snapshot);
+}
+
 // The standalone renderers own their scroll ranges, including pinned rows. Only
 // consume wheel events; selection presses, motion and releases belong to Senpi.
 export function createDockPane(role, context) {
@@ -51,11 +99,12 @@ export function createDockPane(role, context) {
     render(columns) {
       const rows = context.rows();
       const snapshot = context.snapshotGetter();
-      const second = Math.floor(Date.now() / 1000);
+      const tickMs = role === 'tasks' || role === 'dag' ? SPINNER_INTERVAL_MS : 1000;
+      const tick = paneNeedsTick(role, snapshot) ? Math.floor(Date.now() / tickMs) : 0;
       if (cache?.snapshot === snapshot && cache?.columns === columns && cache?.rows === rows &&
-          cache?.second === second) return cache.lines;
+          cache?.tick === tick) return cache.lines;
       const frame = render(role, snapshot, {
-        columns, rows, fixed: true, dock: true, language: context.language, frame: second,
+        columns, rows, fixed: true, dock: true, language: context.language, frame: tick,
         follow: manual === undefined, scroll: manual ?? 0,
       });
       position = frame.position;
@@ -70,7 +119,7 @@ export function createDockPane(role, context) {
       const edge = context.border('┃');
       const lines = frame.lines.map(line => edge + (visibleWidth(line) < columns
         ? line : truncateToWidth(line, columns - 1)));
-      cache = { columns, rows, snapshot, second, lines };
+      cache = { columns, rows, snapshot, tick, lines };
       return lines;
     },
   };

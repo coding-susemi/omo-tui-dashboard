@@ -197,3 +197,41 @@ test('a failed initial overlay mount leaves neither bus subscribed', () => {
   assert.throws(() => createSidePanel({ pi, tui, config: side, snapshotGetter: () => undefined }), /interrupted/);
   assert.deepEqual([...pi.eventNames(), ...pi.events.eventNames()], []);
 });
+
+test('dock 125ms spinner timer skips requestRender when all panes are idle and renders at 8 FPS when active', t => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'] });
+  const layoutSym = Symbol.for('@earendil-works/pi-tui/layout-node');
+  class VStack {
+    constructor(entries = []) { this.entries = entries; }
+    render() { return []; }
+    [layoutSym]() { return { type: 'vstack', entries: this.entries }; }
+  }
+  class ScrollView {
+    constructor(component, options = {}) { this.component = component; this.options = options; }
+    render(w) { return this.component.render(w); }
+    dispose() {}
+    [layoutSym]() { return { type: 'scroll', component: this.component, state: { primary: Boolean(this.options.primary) } }; }
+  }
+  const transcript = new ScrollView({ render: () => ['chat'] }, { primary: true });
+  const original = new VStack([{ component: transcript, basis: 0, grow: 1 }]);
+  let root = original, paints = 0;
+  let snapshot = { sessionId: 's1', workers: { tasks: [{ id: 'w1', status: 'completed' }] }, dag: { runs: [] }, collab: { events: [] } };
+  const pi = Object.assign(new EventEmitter(), { events: new EventEmitter() });
+  const tui = {
+    mode: 'fullscreen',
+    terminal: { columns: 160, rows: 44 },
+    getMountedRoots: () => [root],
+    setLayoutRoot: next => { root = next; },
+    requestRender: () => { paints++; },
+  };
+  const panel = createSidePanel({ pi, tui, config: side, snapshotGetter: () => snapshot, language: 'en' });
+  t.after(() => panel.dispose());
+
+  const idleBefore = paints;
+  t.mock.timers.tick(3000);
+  assert.equal(paints, idleBefore);
+
+  snapshot = { sessionId: 's1', workers: { tasks: [{ id: 'w1', status: 'running' }] }, dag: { runs: [] }, collab: { events: [] } };
+  t.mock.timers.tick(2000);
+  assert.equal(paints, idleBefore + 16);
+});
