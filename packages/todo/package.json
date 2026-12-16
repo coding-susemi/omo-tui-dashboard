@@ -37,7 +37,7 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/grim-susemi/omo-herdr-dashboard.git"
+    "url": "git+https://github.com/coding-susemi/omo-tui-dashboard.git"
   },
   "private": true,
   "bin": {

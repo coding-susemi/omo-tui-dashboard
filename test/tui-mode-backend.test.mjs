@@ -134,6 +134,6 @@ test('package verification loads the packed entry and rejects a broken static de
   const result = runNode(copy, 'scripts/verify-package.mjs');
   assert.equal(result.status, 1, result.stderr || result.stdout);
   assert.equal(result.stdout, '');
-  assert.match(result.stderr, /consumer\/node_modules\/omo-herdr-dashboard\/dist\/tui-modes\/extension\.mjs/);
+  assert.match(result.stderr, /consumer\/node_modules\/omo-tui-dashboard\/dist\/tui-modes\/extension\.mjs/);
   assert.match(result.stderr, /SyntaxError: Unexpected token/);
 });

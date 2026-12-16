@@ -6,11 +6,11 @@
   "private": true,
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/grim-susemi/omo-herdr-dashboard.git"
+    "url": "git+https://github.com/coding-susemi/omo-tui-dashboard.git"
   },
-  "homepage": "https://github.com/grim-susemi/omo-herdr-dashboard#readme",
+  "homepage": "https://github.com/coding-susemi/omo-tui-dashboard#readme",
   "bugs": {
-    "url": "https://github.com/grim-susemi/omo-herdr-dashboard/issues"
+    "url": "https://github.com/coding-susemi/omo-tui-dashboard/issues"
   },
   "keywords": [
     "omo",

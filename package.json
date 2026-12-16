@@ -1,7 +1,7 @@
 {
-  "name": "omo-herdr-dashboard",
+  "name": "omo-tui-dashboard",
   "version": "0.1.0",
-  "description": "One Herdr extension for the native Todo, workers and DAG dashboard.",
+  "description": "One TUI extension for the native Todo, workers, DAG, Collab, and usage quota dashboard.",
   "type": "module",
   "license": "MIT",
   "private": true,
@@ -9,7 +9,10 @@
   "keywords": ["pi-package"],
   "pi": { "extensions": ["./dist/extension.mjs"] },
   "exports": { ".": "./dist/extension.mjs" },
-  "bin": { "omo-herdr-dashboard": "bin/omo-herdr-dashboard.mjs" },
+  "bin": {
+    "omo-tui-dashboard": "bin/omo-herdr-dashboard.mjs",
+    "omo-herdr-dashboard": "bin/omo-herdr-dashboard.mjs"
+  },
   "files": ["bin/", "dist/", "LICENSE", "THIRD-PARTY-NOTICES.md", "README.md"],
   "scripts": {
     "build": "node scripts/build.mjs",
@@ -17,5 +20,5 @@
     "test:package": "node scripts/verify-package.mjs",
     "package:mod": "node scripts/package-mod-release.mjs"
   },
-  "repository": { "type": "git", "url": "git+https://github.com/coding-susemi/omo-herdr-dashboard.git" }
+  "repository": { "type": "git", "url": "git+https://github.com/coding-susemi/omo-tui-dashboard.git" }
 }

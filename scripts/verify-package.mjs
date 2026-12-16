@@ -16,12 +16,12 @@ const modulesIn = async dir => (await readdir(dir, { withFileTypes: true }))
   .filter(entry => entry.isFile() && entry.name.endsWith('.mjs')).map(entry => entry.name).sort();
 try {
   const output = JSON.parse(run(['pack', '--ignore-scripts', '--json', '--pack-destination', fixture]));
-  const pack = Array.isArray(output) ? output[0] : output['omo-herdr-dashboard'];
+  const pack = Array.isArray(output) ? output[0] : output['omo-tui-dashboard'];
   for (const file of pack.files) assert.ok(!/^(packages|test|scripts|\.omo|\.git|node_modules)\//.test(file.path), 'Private/development tree in package: ' + file.path);
   const consumer = join(fixture, 'consumer');
   await mkdir(consumer);
   run(['install', '--prefix', consumer, '--offline', '--ignore-scripts', '--no-audit', '--no-fund', '--package-lock=false', join(fixture, pack.filename)]);
-  const installed = join(consumer, 'node_modules/omo-herdr-dashboard');
+  const installed = join(consumer, 'node_modules/omo-tui-dashboard');
   const dashboard = await import(pathToFileURL(join(installed, 'dist/extension.mjs')).href);
   assert.equal(typeof dashboard.default, 'function');
   assert.equal(typeof dashboard.createDashboardComposite, 'function');

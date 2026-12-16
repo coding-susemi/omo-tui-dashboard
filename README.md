@@ -1,10 +1,10 @@
-# OmO Herdr Dashboard
+# OmO TUI Dashboard (`omo-tui-dashboard`)
 
-One extension, one command, one repository for native Todo, ordinary workers, workflow DAGs, the collaboration pane, and the responsive TUI modes surface.
+One extension, one command, one repository for native Todo, ordinary workers, workflow DAGs, the collaboration pane, usage quota limits, and the responsive TUI modes surface. *(Formerly `omo-herdr-dashboard`.)*
 
 ## Split TUI & Controls (`Senpi >= 2026.12.13`)
 
-On **Senpi `>= 2026.12.13`** in fullscreen mode, `omo-herdr-dashboard` mounts a **right-docked 2x2 split TUI** alongside your live chat transcript and editor without stealing input focus:
+On **Senpi `>= 2026.12.13`** in fullscreen mode, `omo-tui-dashboard` mounts a **right-docked 2x2 split TUI** alongside your live chat transcript and editor without stealing input focus:
 
 ```
 ┌─────────────────────────┬───────────────┬───────────────┐
@@ -63,8 +63,8 @@ Use `--agent-dir <path>` to target a specific agent directory (defaults to `OMO_
 ### From Git Clone
 
 ```bash
-git clone https://github.com/coding-susemi/omo-herdr-dashboard.git
-cd omo-herdr-dashboard
+git clone https://github.com/coding-susemi/omo-tui-dashboard.git
+cd omo-tui-dashboard
 node scripts/install-mod.mjs --lang ko
 ```
 
