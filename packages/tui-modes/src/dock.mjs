@@ -62,10 +62,16 @@ export function mountDock({ tui, theme, language, snapshotGetter, minColumns, su
   const chat = new FullHeight([{ component: original, basis: 0, grow: 1 }]);
   const size = () => !suppressed() && dockSize(tui.terminal, minColumns);
   const border = text => theme?.fg?.('border', text) ?? text;
+  const itemDivider = text => {
+    const colored = theme?.fg?.('borderMuted', text) ?? theme?.fg?.('dim', text) ?? text;
+    return colored.includes('\x1b[2m') ? colored : `\x1b[2m${colored}\x1b[22m`;
+  };
   const paneControllers = [];
   const panes = ['todo', 'collab', 'tasks', 'dag'].map((role, index) => {
     const rows = () => index < 2 ? size().top : size().bottom;
-    const pane = createDockPane(role, { language, snapshotGetter, rows, border, leftRail: index % 2 === 0 });
+    const pane = createDockPane(role, {
+      language, snapshotGetter, rows, border, itemDivider, leftRail: index % 2 === 0,
+    });
     paneControllers.push(pane);
     // A distinct viewport anchors a drag to its source pane. The inner
     // renderer, not this viewport, scrolls the body under its pinned chrome.

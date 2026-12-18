@@ -4,7 +4,9 @@ import { renderFrame as collabFrame } from '../../coordination/src/render.mjs';
 import { renderFrame as workFrame } from '../../dag/src/render.mjs';
 import { truncateToWidth, visibleWidth } from './terminal-width.mjs';
 
-const RULE_ONLY = /^[─━\s]+$/u;
+const RULE_ONLY = /^\s*[─━][─━\s]*$/u;
+const ITEM_DIVIDER_CHAR = '┈';
+const defaultItemDivider = text => `\x1b[2m${text}\x1b[22m`;
 
 function stripLeadingInset(line) {
   if (typeof line !== 'string') return '';
@@ -17,7 +19,7 @@ function fitPreservingAnsi(line, maxWidth) {
   return truncateToWidth(line, maxWidth);
 }
 
-function boxCardLines(rawLines, { columns, rows, border, leftRail = false }) {
+function boxCardLines(rawLines, { columns, rows, border, itemDivider = defaultItemDivider, leftRail = false }) {
   const prefix = leftRail ? border('┃') + ' ' : ' ';
   const prefixCols = leftRail ? 2 : 1;
   if (columns < 8 + prefixCols || rows < 3) {
@@ -29,7 +31,8 @@ function boxCardLines(rawLines, { columns, rows, border, leftRail = false }) {
   const innerWidth = boxWidth - 4;
   const side = border('│');
   const topBorder = prefix + border('┌' + '─'.repeat(boxWidth - 2) + '┐');
-  const innerRule = prefix + border('├' + '─'.repeat(boxWidth - 2) + '┤');
+  const sectionRule = prefix + border('├' + '─'.repeat(boxWidth - 2) + '┤');
+  const itemRule = `${prefix}${side} ${itemDivider(ITEM_DIVIDER_CHAR.repeat(innerWidth))} ${side}`;
   const bottomBorder = prefix + border('└' + '─'.repeat(boxWidth - 2) + '┘');
 
   const padRow = content => {
@@ -43,9 +46,11 @@ function boxCardLines(rawLines, { columns, rows, border, leftRail = false }) {
   const sliced = rawLines.slice(0, innerRows);
   while (sliced.length < innerRows) sliced.push('');
 
-  const bodyLines = sliced.map(line => (
-    RULE_ONLY.test(stripVTControlCharacters(line)) ? innerRule : padRow(line)
-  ));
+  const bodyLines = sliced.map((line, index) => {
+    if (!RULE_ONLY.test(stripVTControlCharacters(line))) return padRow(line);
+    const isFrameRule = index === 1 || index === innerRows - 2;
+    return isFrameRule ? sectionRule : itemRule;
+  });
 
   return [topBorder, ...bodyLines, bottomBorder];
 }
@@ -175,7 +180,9 @@ export function createDockPane(role, context) {
         origin = Math.min(origin, frame.limit);
         manual = position;
       }
-      const lines = boxCardLines(frame.lines, { columns, rows, border: context.border, leftRail: context.leftRail });
+      const lines = boxCardLines(frame.lines, {
+        columns, rows, border: context.border, itemDivider: context.itemDivider, leftRail: context.leftRail,
+      });
       cache = { columns, rows, snapshot, tick, lines };
       return lines;
     },
