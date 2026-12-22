@@ -80,7 +80,7 @@ test('renderQuotaLines renders top divider + AC-2 block bar + KST reset dates ac
     },
     claude: {
       fiveHour: { remainingPct: 80, resetsAt: '2026-12-17T01:30:00Z' },
-      weekly: { remainingPct: 100, resetsAt: '' },
+      weekly: { remainingPct: 97, resetsAt: '2026-12-23T02:00:00Z' },
     },
   };
   const theme = { fg: (token, text) => `<${token}>${text}</${token}>` };
@@ -94,13 +94,17 @@ test('renderQuotaLines renders top divider + AC-2 block bar + KST reset dates ac
   assert.doesNotMatch(extraWide[1], /09:57/);
   assert.match(extraWide[1], /12\/20 04:14/);
   assert.match(extraWide[1], /Claude/);
-  assert.match(extraWide[1], /10:30/);
+  assert.match(extraWide[1], /97%/);
+  assert.match(extraWide[1], /12\/23 11:00/);
+  assert.doesNotMatch(extraWide[1], /5h|10:30|80%/);
 
   const wide = renderQuotaLines(quota, { columns: 106, theme, nowMs: NOW_MS });
   assert.equal(wide.length, 2);
   assert.match(wide[1], /12\/22/);
   assert.match(wide[1], /12\/20/);
-  assert.doesNotMatch(wide[1], /09:57/);
+  assert.match(wide[1], /12\/23/);
+  assert.doesNotMatch(wide[1], /09:57|5h|10:30/);
+  assert.match(wide[1], /[█░]{5,6}/);
 
   for (const cols of [120, 100, 88, 72]) {
     const plain = renderQuotaLines(quota, { columns: cols, nowMs: NOW_MS });
@@ -108,8 +112,17 @@ test('renderQuotaLines renders top divider + AC-2 block bar + KST reset dates ac
     assert.ok(width(stripVTControlCharacters(plain[0])) <= cols);
     assert.ok(width(stripVTControlCharacters(plain[1])) <= cols);
     assert.match(plain[1], /│/);
-    assert.doesNotMatch(plain[1], /09:57/);
+    assert.doesNotMatch(plain[1], /09:57|5h|10:30/);
+    if (cols >= 88) {
+      const bars = stripVTControlCharacters(plain[1]).match(/[█░]{4,6}/g) || [];
+      assert.equal(bars.length, 3, `expected 3 block bars at ${cols} cols, got: ${plain[1]}`);
+    }
   }
+
+  const claudeFiveHourOnly = renderQuotaLines({
+    claude: { fiveHour: { remainingPct: 80, resetsAt: '2026-12-17T01:30:00Z' } },
+  }, { columns: 100, nowMs: NOW_MS });
+  assert.match(claudeFiveHourOnly[1], /Claude 5h .*80%.*10:30/);
 });
 
 test('createQuotaPoller polls both sources, deduplicates updates, and cleans up on dispose', async () => {

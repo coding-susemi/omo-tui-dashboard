@@ -202,7 +202,9 @@ function buildSegments(quota, spec) {
   if (gemWindows.length) {
     segments.push(buildWindowRuns(spec.shortNames ? 'Gem' : 'Gemini', gemWindows, spec));
   }
-  const claudeWindows = collectPoolWindows(quota?.claude);
+  const claudeWindows = quota?.claude?.weekly
+    ? [{ label: '7d', ...quota.claude.weekly }]
+    : collectPoolWindows(quota?.claude);
   if (claudeWindows.length) {
     segments.push(buildWindowRuns(spec.shortNames ? 'Cld' : 'Claude', claudeWindows, spec));
   }
