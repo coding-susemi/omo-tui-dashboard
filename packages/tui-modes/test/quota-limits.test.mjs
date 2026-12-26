@@ -162,6 +162,73 @@ test('createQuotaPoller polls both sources, deduplicates updates, and cleans up 
   poller.dispose();
 });
 
+test('createQuotaPoller caches agy binary lookup and recovers from hung execFile via hard timeout guard', async () => {
+  let existsChecks = 0;
+  let execCalls = 0;
+  let firstSignal = null;
+  let scheduledFn = null;
+  let clearedCount = 0;
+  const timers = new Map();
+  let nextId = 1;
+
+  const poller = createQuotaPoller({
+    agentDir: 'C:/fake-agent',
+    env: { PATH: 'C:/fake-bin' },
+    intervalMs: 0,
+    timeoutMs: 6_000,
+    now: () => NOW_MS,
+    readFile: async () => { throw new Error('no gpt'); },
+    exists: path => {
+      existsChecks += 1;
+      return String(path).endsWith('agy.exe');
+    },
+    setTimeout: (fn, _ms) => {
+      const id = nextId++;
+      scheduledFn = () => {
+        timers.delete(id);
+        fn();
+      };
+      timers.set(id, scheduledFn);
+      return id;
+    },
+    clearTimeout: id => {
+      if (timers.delete(id)) clearedCount += 1;
+    },
+    execFileFn: (_bin, _args, { signal }) => {
+      execCalls += 1;
+      if (execCalls === 1) {
+        firstSignal = signal;
+        return new Promise(() => {});
+      }
+      return Promise.resolve({
+        stdout: JSON.stringify({
+          response: 'Claude and GPT models\tWeekly Limit Remaining\t88%\t\n',
+        }),
+      });
+    },
+  });
+
+  const hungPoll = poller.pollOnce({ forceAgy: true });
+  await Promise.resolve();
+  assert.equal(existsChecks, 1);
+  assert.equal(timers.size, 1);
+  assert.equal(firstSignal.aborted, false);
+
+  scheduledFn();
+  const firstResult = await hungPoll;
+  assert.equal(firstSignal.aborted, true);
+  assert.equal(firstResult, null);
+
+  // Subsequent poll must not be deadlocked by inFlight and must reuse cached agy binary
+  const secondResult = await poller.pollOnce({ forceAgy: true });
+  assert.equal(existsChecks, 1);
+  assert.equal(execCalls, 2);
+  assert.equal(secondResult.claude.weekly.remainingPct, 88);
+  assert.equal(timers.size, 0);
+  assert.ok(clearedCount >= 1);
+  poller.dispose();
+});
+
 test('createSummarySurface renders quota lines even when docked side-panel hides summary', () => {
   const widgets = new Map();
   let renders = 0;

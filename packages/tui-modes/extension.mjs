@@ -14,7 +14,21 @@ import { createDataSource } from './src/sources.mjs';
 import { createModeSurface } from './src/mode-surface.mjs';
 import { createQuotaPoller } from './src/quota-limits.mjs';
 import { registerBuiltinRenderers } from './src/renderer-registration.mjs';
+import {
+  DEFAULT_STARTUP_MAX_RETRIES,
+  DEFAULT_STARTUP_RETRY_DELAYS_MS,
+  DEFAULT_STARTUP_TIMEOUT_MS,
+  createStartupRunner,
+  exhaustedStartupWarning,
+  resolveStartupPolicy,
+} from './src/startup-retry.mjs';
 import { createWidgetSuppression } from './src/widget-suppression.mjs';
+
+export {
+  DEFAULT_STARTUP_MAX_RETRIES,
+  DEFAULT_STARTUP_RETRY_DELAYS_MS,
+  DEFAULT_STARTUP_TIMEOUT_MS,
+};
 
 async function locale(warn) {
   try {
@@ -35,11 +49,13 @@ export default function tuiModes(pi, options = {}) {
   const { env = process.env, platform = process.platform, readConfig = loadConfig,
     createDataSource: makeSource = createDataSource, createSurface = createModeSurface,
     createQuotaPoller: makeQuotaPoller = createQuotaPoller } = options;
+  const startupPolicy = resolveStartupPolicy(options);
   const prompts = new EventEmitter();
   const shortcuts = new Set();
-  let owner, lifecycle, generation = 0;
+  let owner, generation = 0;
   let mods = createSessionMods(pi.events);
   let retiring = Promise.resolve();
+  let startup;
 
   // Register owned custom entry renderers at extension load so resumed sessions
   // can render tui-modes:status / tui-modes:notice immediately; tool overrides stay opt-in.
@@ -87,130 +103,136 @@ export default function tuiModes(pi, options = {}) {
   function stop() {
     generation++;
     owner = undefined;
-    const previous = lifecycle;
-    lifecycle = undefined;
     mods?.host.dispose();
     mods = undefined;
-    if (previous) retiring = previous.dispose();
+    const disposed = startup.cancel();
+    retiring = retiring.then(() => disposed, () => disposed);
     return retiring;
   }
 
+  async function prepareAttempt(ctx, { sessionId, catalog, notify }, { signal, isCurrent }) {
+    await retiring;
+    if (!isCurrent()) return null;
+    const { registry, host } = catalog;
+    const widgetSuppression = createWidgetSuppression({ ctx });
+    let adoptedSuppression = false;
+    try {
+      const agentDir = options.agentDir ?? ctx.agentDir ?? (env.SENPI_CODING_AGENT_DIR ||
+        env.OMO_CODING_AGENT_DIR || env.PI_CODING_AGENT_DIR || join(homedir(), '.omo', 'agent'));
+      const cwd = ctx.cwd ?? pi.cwd ?? process.cwd();
+      const stateStore = createSessionStateStore({ sessionId, stateDir: resolveStateDir({ agentDir, env }) });
+      const attemptNotify = (message, level = 'warning') => {
+        if (isCurrent()) notify(message, level);
+      };
+      const session = { sessionId, handlers: new Map(), command: Promise.resolve(), notify: attemptNotify,
+        reportError: error => attemptNotify(errorReason(error), 'error') };
+      catalog.attach(attemptNotify);
+      const live = createModeLifecycle({
+        pi: { events: pi.events }, env, agentDir,
+        warnings: message => { if (owner === session) attemptNotify(message); },
+        async reloadConfig() {
+          const projectTrusted = await resolveProjectTrust({ ctx, agentDir, cwd });
+          if (!isCurrent()) return;
+          const [loaded, language, saved] = await Promise.all([
+            readConfig({ agentDir, cwd, projectTrusted, ctx, signal }), locale(attemptNotify), stateStore.load(),
+          ]);
+          if (!isCurrent()) return;
+          for (const warning of loaded.warnings ?? []) attemptNotify(warning);
+          const config = loaded.config ?? loaded;
+          await host.loadTrustedMods({ agentDir, config, signal });
+          return { config, language, saved };
+        },
+        async mountSurface(_ctx, scope) {
+          if (!isCurrent()) return;
+          const { config, language, saved } = scope.config;
+          const source = makeSource({ ctx, pi, cwd, agentDir, language, env, host: options.host });
+          session.source = source;
+          scope.addListener(() => source.dispose());
+          const surface = createSurface({ ctx, pi: { events: pi.events, on: prompts.on.bind(prompts),
+            off: prompts.off.bind(prompts) }, config, language, saved, registry, host, notify: attemptNotify, scope, widgetSuppression });
+          adoptedSuppression = true;
+          session.surface = surface;
+          scope.addWidget(() => surface.dispose());
+          const quotaPoller = makeQuotaPoller({
+            agentDir, env,
+            onUpdate: next => { if (isCurrent()) surface.updateQuota?.(next); },
+          });
+          session.quotaPoller = quotaPoller;
+          scope.addListener(() => quotaPoller.dispose());
+          const toolRenderers = registerBuiltinRenderers({
+            pi, cwd, env, platform,
+            builtinToolRenderers: config.builtinToolRenderers ?? 'off',
+            includeEntries: false,
+            getPreset: () => surface.rendererPreset,
+            getRevision: () => surface.revision,
+            getThemePreset: () => surface.themePreset,
+            getModRenderers: query => surface.getModRenderer(query),
+            onError: info => attemptNotify(info.message, 'warning'),
+            onWarning: message => attemptNotify(message, 'warning'),
+          });
+          session.renderers = toolRenderers;
+          scope.addListener(() => toolRenderers.dispose());
+          for (const channel of [MOD_EVENT_CHANNELS.register, MOD_EVENT_CHANNELS.unregister]) {
+            scope.on(pi.events, channel, () => { if (isCurrent()) surface.resolve(); });
+          }
+          await source.start();
+          if (!isCurrent()) return;
+          scope.addListener(source.onChange(snapshot => {
+            if (isCurrent()) surface.update(snapshot);
+          }));
+          surface.update(source.snapshot());
+          quotaPoller.start();
+          bindCommands(session, {
+            registry, stateStore, notify: attemptNotify, config: () => surface.config ?? config,
+            resolveActive: () => surface.config?.preset,
+            applyPreset: (preset, patch) => isCurrent() && surface.resolve(preset, patch?.overrides),
+            togglePanel: enabled => isCurrent() && surface.resolve(undefined, { panel: { enabled } }),
+            useDock: () => isCurrent() && surface.useDock,
+            openOverlay: () => isCurrent() && surface.toggleOverlay(),
+            onThemeCommand: (value, commandCtx) => isCurrent() && surface.setThemePreset(value, commandCtx),
+            onRendererCommand: (value, commandCtx) => isCurrent() && surface.setRendererPreset(value, commandCtx),
+          });
+        },
+      });
+      return {
+        live,
+        mount: () => live.mount(ctx),
+        dispose() {
+          if (!adoptedSuppression) widgetSuppression.dispose();
+          retiring = retiring.then(() => live.dispose(), () => live.dispose());
+          return retiring;
+        },
+        afterAttempt() { if (!adoptedSuppression) widgetSuppression.dispose(); },
+        onMounted() { owner = session; catalog.publish(); },
+        onMountRollback() { if (owner === session) owner = undefined; },
+      };
+    } catch (error) {
+      if (!adoptedSuppression) widgetSuppression.dispose();
+      throw error;
+    }
+  }
+
+  startup = createStartupRunner({
+    policy: startupPolicy,
+    executeAttempt: ({ context, signal, isCurrent }) => prepareAttempt(context.ctx, context, { signal, isCurrent }),
+    onExhausted: async (outcome, context) => {
+      try { context.notify(exhaustedStartupWarning(outcome, errorReason)); }
+      finally { await stop(); }
+    },
+  });
+
   async function start(_event, ctx) {
     if (!eligible(ctx)) return stop();
-    if (lifecycle) stop();
+    if (startup.hasActiveWork) stop();
     const epoch = ++generation;
     mods ??= createSessionMods(pi.events);
     const catalog = mods;
-    const { registry, host } = catalog;
     const sessionId = ctx.sessionManager.getSessionId();
     const current = () => epoch === generation && ctx.sessionManager.getSessionId() === sessionId && eligible(ctx);
     const notify = (message, level = 'warning') => {
       if (current()) ctx.ui.notify?.(sanitizeText(message), level);
     };
-    await retiring;
-    if (!current()) return;
-    const widgetSuppression = createWidgetSuppression({ ctx });
-    let adoptedSuppression = false;
-    const agentDir = options.agentDir ?? ctx.agentDir ?? (env.SENPI_CODING_AGENT_DIR ||
-      env.OMO_CODING_AGENT_DIR || env.PI_CODING_AGENT_DIR || join(homedir(), '.omo', 'agent'));
-    const cwd = ctx.cwd ?? pi.cwd ?? process.cwd();
-    const stateStore = createSessionStateStore({ sessionId, stateDir: resolveStateDir({ agentDir, env }) });
-    const session = { sessionId, handlers: new Map(), command: Promise.resolve(), notify,
-      reportError: error => notify(errorReason(error), 'error') };
-    catalog.attach(notify);
-    const controller = new AbortController();
-    const { signal } = controller;
-    const live = createModeLifecycle({
-      pi: { events: pi.events }, env, agentDir, warnings: notify,
-      async reloadConfig() {
-        const projectTrusted = await resolveProjectTrust({ ctx, agentDir, cwd });
-        if (!current()) return;
-        const [loaded, language, saved] = await Promise.all([
-          readConfig({ agentDir, cwd, projectTrusted, ctx, signal }), locale(notify), stateStore.load(),
-        ]);
-        if (!current()) return;
-        for (const warning of loaded.warnings ?? []) notify(warning);
-        const config = loaded.config ?? loaded;
-        await host.loadTrustedMods({ agentDir, config, signal });
-        return { config, language, saved };
-      },
-      async mountSurface(_ctx, scope) {
-        if (!current()) return;
-        const { config, language, saved } = scope.config;
-        const source = makeSource({ ctx, pi, cwd, agentDir, language, env, host: options.host });
-        session.source = source;
-        scope.addListener(() => source.dispose());
-        const surface = createSurface({ ctx, pi: { events: pi.events, on: prompts.on.bind(prompts),
-          off: prompts.off.bind(prompts) }, config, language, saved, registry, host, notify, scope, widgetSuppression });
-        adoptedSuppression = true;
-        session.surface = surface;
-        scope.addWidget(() => surface.dispose());
-        const quotaPoller = makeQuotaPoller({
-          agentDir, env,
-          onUpdate: next => { if (current()) surface.updateQuota?.(next); },
-        });
-        session.quotaPoller = quotaPoller;
-        scope.addListener(() => quotaPoller.dispose());
-        quotaPoller.start();
-        const toolRenderers = registerBuiltinRenderers({
-          pi, cwd, env, platform,
-          builtinToolRenderers: config.builtinToolRenderers ?? 'off',
-          includeEntries: false,
-          getPreset: () => surface.rendererPreset,
-          getRevision: () => surface.revision,
-          getThemePreset: () => surface.themePreset,
-          getModRenderers: query => surface.getModRenderer(query),
-          onError: info => notify(info.message, 'warning'),
-          onWarning: message => notify(message, 'warning'),
-        });
-        session.renderers = toolRenderers;
-        scope.addListener(() => toolRenderers.dispose());
-        for (const channel of [MOD_EVENT_CHANNELS.register, MOD_EVENT_CHANNELS.unregister]) {
-          scope.on(pi.events, channel, () => { if (current()) surface.resolve(); });
-        }
-        await source.start();
-        if (!current()) return;
-        scope.addListener(source.onChange(snapshot => {
-          if (current()) surface.update(snapshot);
-        }));
-        surface.update(source.snapshot());
-        bindCommands(session, {
-          registry, stateStore, notify, config: () => surface.config ?? config,
-          resolveActive: () => surface.config?.preset,
-          applyPreset: (preset, patch) => current() && surface.resolve(preset, patch?.overrides),
-          togglePanel: enabled => current() && surface.resolve(undefined, { panel: { enabled } }),
-          useDock: () => current() && surface.useDock,
-          openOverlay: () => current() && surface.toggleOverlay(),
-          onThemeCommand: (value, commandCtx) => current() && surface.setThemePreset(value, commandCtx),
-          onRendererCommand: (value, commandCtx) => current() && surface.setRendererPreset(value, commandCtx),
-        });
-      },
-    });
-    lifecycle = {
-      live,
-      dispose() {
-        controller.abort();
-        return live.dispose();
-      },
-    };
-    // A host read or imported mod need not cooperate with cancellation.
-    const cancelled = Promise.withResolvers();
-    signal.addEventListener('abort', cancelled.resolve, { once: true });
-    const deadline = lifecycle.timer = setTimeout(() => {
-      if (epoch === generation) { notify('TUI modes startup timed out; reload to retry.'); void stop(); }
-    }, 10000);
-    try {
-      const result = await Promise.race([live.mount(ctx), cancelled.promise]);
-      if (epoch !== generation) return;
-      if (!result.mounted || !current()) return stop();
-      owner = session;
-      catalog.publish();
-    } finally {
-      if (!adoptedSuppression) widgetSuppression.dispose();
-      clearTimeout(deadline);
-      if (lifecycle?.live === live) lifecycle.timer = undefined;
-      signal.removeEventListener('abort', cancelled.resolve);
-    }
+    return startup.run({ isCurrent: current, context: { ctx, sessionId, catalog, notify }, attempt: 0 });
   }
 
   async function refresh(event, ctx) {
@@ -233,10 +255,9 @@ export default function tuiModes(pi, options = {}) {
   }
   return {
     dispose: stop,
-    get activeListeners() { return (lifecycle?.live.activeListeners ?? 0) + (mods?.host.activeListeners ?? 0); },
+    get activeListeners() { return startup.activeListeners + (mods?.host.activeListeners ?? 0); },
     get activeTimers() {
-      return (lifecycle?.live.activeTimers ?? 0) + Number(Boolean(lifecycle?.timer)) +
-        (owner?.renderers?.activeTimers?.() ?? 0);
+      return startup.activeTimers + (owner?.renderers?.activeTimers?.() ?? 0);
     },
     get activeOverlays() { return owner?.surface.activeOverlays ?? 0; },
   };

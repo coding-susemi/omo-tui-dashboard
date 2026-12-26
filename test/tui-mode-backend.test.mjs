@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { cp, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import dashboard from '../dist/extension.mjs';
+import { createComponentSurface } from '../packages/todo/src/native-host.mjs';
 
 const backend = 'OMO_DASHBOARD_BACKEND';
 const stateKeys = ['OMO_HERDR_TODO_STATE_DIR', 'OMO_HERDR_DAG_STATE_DIR', 'OMO_HERDR_COORDINATION_STATE_DIR'];
@@ -136,4 +138,120 @@ test('package verification loads the packed entry and rejects a broken static de
   assert.equal(result.stdout, '');
   assert.match(result.stderr, /consumer\/node_modules\/omo-tui-dashboard\/dist\/tui-modes\/extension\.mjs/);
   assert.match(result.stderr, /SyntaxError: Unexpected token/);
+});
+
+test('built root dashboard forwards 30s startup timeout and auto-remount retry to tui-modes', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dashboard-root-retry-'));
+  let now = 0, nextId = 1;
+  const timers = new Map();
+  const fakeSetTimeout = (fn, ms = 0) => {
+    const id = nextId++;
+    timers.set(id, { id, fn, fireAt: now + Math.max(0, Number(ms) || 0) });
+    return id;
+  };
+  const fakeClearTimeout = id => { timers.delete(id); };
+  const advance = async ms => {
+    const target = now + ms;
+    while (true) {
+      let next = null;
+      for (const item of timers.values()) {
+        if (item.fireAt <= target && (!next || item.fireAt < next.fireAt || (item.fireAt === next.fireAt && item.id < next.id))) {
+          next = item;
+        }
+      }
+      if (!next) break;
+      timers.delete(next.id);
+      now = next.fireAt;
+      next.fn();
+      for (let i = 0; i < 12; i++) await Promise.resolve();
+    }
+    now = target;
+    for (let i = 0; i < 12; i++) await Promise.resolve();
+  };
+
+  class InteractiveMode {
+    createExtensionUIContext() {
+      return {
+        setWidget: (key, factory, options) => {
+          const map = options?.placement === 'belowEditor' ? this.extensionWidgetsBelow : this.extensionWidgetsAbove;
+          const other = options?.placement === 'belowEditor' ? this.extensionWidgetsAbove : this.extensionWidgetsBelow;
+          other.delete(key);
+          if (factory === undefined) map.delete(key);
+          else if (Array.isArray(factory)) map.set(key, { render: () => factory, invalidate() {} });
+          else map.set(key, factory(this.ui));
+        },
+        setStatus: () => {},
+        notify: this.showExtensionNotify,
+      };
+    }
+  }
+
+  const host = createComponentSurface({ InteractiveMode });
+  host.surface.ui.terminal = { columns: 140, rows: 28 };
+  const events = new EventEmitter();
+  const hooks = new EventEmitter();
+  const pi = {
+    cwd,
+    events,
+    on(name, handler) { hooks.on(name, handler); },
+    registerCommand() {},
+    registerShortcut() {},
+  };
+  const entered = Promise.withResolvers();
+  const recovered = Promise.withResolvers();
+  let calls = 0;
+  const ctx = {
+    hasUI: true,
+    mode: 'tui',
+    cwd,
+    ui: host.ui,
+    isProjectTrusted: () => false,
+    sessionManager: {
+      getSessionId: () => 'root-sess',
+      getLeafId: () => 'root-leaf',
+      getBranch: (_leaf, { signal }) => {
+        calls += 1;
+        if (calls === 1) {
+          entered.resolve(signal);
+          return new Promise(() => {});
+        }
+        return [{ type: 'custom', customType: 'senpi.todo-state', data: { todos: [{ content: 'root-remounted' }] } }];
+      },
+    },
+  };
+  events.on('tui-modes:ready', () => recovered.resolve());
+
+  const savedBackend = process.env.OMO_DASHBOARD_BACKEND;
+  delete process.env.OMO_DASHBOARD_BACKEND;
+  const api = dashboard(pi, {
+    env: {},
+    agentDir: cwd,
+    host: {},
+    setTimeout: fakeSetTimeout,
+    clearTimeout: fakeClearTimeout,
+    createQuotaPoller: () => ({ start() {}, refreshIfStale() {}, dispose() {} }),
+  });
+  t.after(async () => {
+    for (const h of hooks.listeners('session_shutdown')) await h({ type: 'session_shutdown' }, ctx);
+    if (savedBackend === undefined) delete process.env.OMO_DASHBOARD_BACKEND;
+    else process.env.OMO_DASHBOARD_BACKEND = savedBackend;
+    await rm(cwd, { recursive: true, force: true });
+  });
+
+  const starting = Promise.all(hooks.listeners('session_start').map(h => h({ type: 'session_start' }, ctx)));
+  const firstSignal = await entered.promise;
+  await advance(15_000);
+  assert.equal(firstSignal.aborted, false);
+  await advance(15_000);
+  await starting;
+  assert.equal(firstSignal.aborted, true);
+  assert.equal(api.activeTimers, 1);
+
+  await advance(1_000);
+  await recovered.promise;
+  assert.equal(calls, 2);
+  assert.match(host.nativeWidget('tui-modes-summary').render(140).join(''), /root-remounted/);
+  assert.deepEqual(host.notes, []);
+  assert.equal(api.activeTimers, 0);
+  assert.equal(timers.size, 0);
 });

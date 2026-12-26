@@ -302,6 +302,8 @@ export function createQuotaPoller({
   staleMs = DEFAULT_STALE_MS,
   timeoutMs = DEFAULT_EXEC_TIMEOUT_MS,
   now = Date.now,
+  setTimeout: scheduleTimeout = globalThis.setTimeout,
+  clearTimeout: cancelTimeout = globalThis.clearTimeout,
   onUpdate,
 } = {}) {
   let disposed = false;
@@ -311,6 +313,8 @@ export function createQuotaPoller({
   let lastAgyAttemptAt = 0;
   let cachedAgy = null;
   let currentQuota = null;
+  let agyBinChecked = false;
+  let agyBinPath = null;
 
   async function readGpt() {
     if (!agentDir) return null;
@@ -323,19 +327,40 @@ export function createQuotaPoller({
   }
 
   async function readAgy(forceAgy) {
-    const agyBin = resolveAgyBinary({ env, exists });
+    if (!agyBinChecked) {
+      agyBinChecked = true;
+      agyBinPath = resolveAgyBinary({ env, exists });
+    }
+    const agyBin = agyBinPath;
     if (!agyBin) return cachedAgy;
     const t = now();
     if (!forceAgy && cachedAgy && t - lastAgyAttemptAt < staleMs) return cachedAgy;
     lastAgyAttemptAt = t;
     const ac = new AbortController();
     controller = ac;
+    let guardTimer = null;
+    let onAbort = null;
     try {
-      const { stdout } = await execFileFn(agyBin, ['usage', '--json'], {
+      const execPromise = Promise.resolve().then(() => execFileFn(agyBin, ['usage', '--json'], {
         timeout: timeoutMs,
         signal: ac.signal,
         windowsHide: true,
+      }));
+      execPromise.catch(() => {});
+      const aborted = new Promise((_, reject) => {
+        onAbort = () => reject(new Error('agy usage aborted'));
+        if (ac.signal.aborted) return onAbort();
+        ac.signal.addEventListener('abort', onAbort, { once: true });
+        if (timeoutMs > 0) {
+          guardTimer = scheduleTimeout(() => {
+            guardTimer = null;
+            ac.abort();
+          }, timeoutMs);
+          guardTimer?.unref?.();
+        }
       });
+      aborted.catch(() => {});
+      const { stdout } = await Promise.race([execPromise, aborted]);
       const parsed = JSON.parse(String(stdout ?? '{}'));
       const agyData = parseAgyUsageResponse(parsed?.response);
       if (agyData) cachedAgy = agyData;
@@ -343,6 +368,8 @@ export function createQuotaPoller({
     } catch {
       return cachedAgy;
     } finally {
+      if (guardTimer !== null) cancelTimeout(guardTimer);
+      if (onAbort) ac.signal.removeEventListener('abort', onAbort);
       if (controller === ac) controller = null;
     }
   }
